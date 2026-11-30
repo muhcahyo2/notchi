@@ -41,6 +41,10 @@ pub struct Config {
     pub lyrics_offset_ms: i32,
     pub lyrics_lines: u8,
     pub opacity_pct: u8,
+    pub font_size_px: u8,
+    pub win_scale_pct: u8,
+    pub pos_offset_x: i32,
+    pub pos_offset_y: i32,
 
     pub pomo_focus_min: u32,
     pub pomo_short_min: u32,
@@ -84,6 +88,10 @@ impl Default for Config {
             lyrics_offset_ms: 0,
             lyrics_lines: 3,
             opacity_pct: 95,
+            font_size_px: 13,
+            win_scale_pct: 100,
+            pos_offset_x: 0,
+            pos_offset_y: 0,
 
             pomo_focus_min: 25,
             pomo_short_min: 5,
@@ -221,11 +229,15 @@ impl Config {
             esc_line(&self.notes)
         ));
         out.push_str(&format!(
-            "lyrics_enabled={}\nlyrics_offset_ms={}\nlyrics_lines={}\nopacity_pct={}\n",
+            "lyrics_enabled={}\nlyrics_offset_ms={}\nlyrics_lines={}\nopacity_pct={}\nfont_size_px={}\nwin_scale_pct={}\npos_offset_x={}\npos_offset_y={}\n",
             if self.lyrics_enabled { "1" } else { "0" },
             self.lyrics_offset_ms,
             self.lyrics_lines,
-            self.opacity_pct
+            self.opacity_pct,
+            self.font_size_px,
+            self.win_scale_pct,
+            self.pos_offset_x,
+            self.pos_offset_y
         ));
         out.push_str(&format!(
             "pomo_focus_min={}\npomo_short_min={}\npomo_long_min={}\nfocus_today_min={}\nfocus_today_sessions={}\nfocus_date={}\n",
@@ -299,6 +311,10 @@ impl Config {
                         cfg.lyrics_lines = if matches!(n, 1 | 2 | 3 | 5) { n } else { 3 };
                     }
                     "opacity_pct" => cfg.opacity_pct = v.parse().unwrap_or(95).clamp(40, 100),
+                    "font_size_px" => cfg.font_size_px = v.parse().unwrap_or(13).clamp(10, 20),
+                    "win_scale_pct" => cfg.win_scale_pct = v.parse().unwrap_or(100).clamp(75, 150),
+                    "pos_offset_x" => cfg.pos_offset_x = v.parse().unwrap_or(0),
+                    "pos_offset_y" => cfg.pos_offset_y = v.parse().unwrap_or(0),
                     "pomo_focus_min" => cfg.pomo_focus_min = v.parse().unwrap_or(25).clamp(1, 90),
                     "pomo_short_min" => cfg.pomo_short_min = v.parse().unwrap_or(5).clamp(1, 30),
                     "pomo_long_min" => cfg.pomo_long_min = v.parse().unwrap_or(15).clamp(1, 60),
@@ -434,6 +450,10 @@ mod tests {
             lyrics_offset_ms: 600,
             lyrics_lines: 5,
             opacity_pct: 75,
+            font_size_px: 15,
+            win_scale_pct: 120,
+            pos_offset_x: 120,
+            pos_offset_y: 40,
             pomo_focus_min: 30,
             pomo_short_min: 5,
             pomo_long_min: 20,

@@ -165,6 +165,10 @@ struct AppState {
     shelf_file_scroll: usize,
     shelf_clip_scroll: usize,
     drag_pending: Option<(usize, i32, i32)>,
+    win_drag_start: Option<(i32, i32, i32, i32)>,
+    win_dragging: bool,
+    win_resize_start: Option<(i32, i32, u8)>,
+    win_resizing: bool,
 
     pomo_running: bool,
     pomo_phase: PomoPhase,
@@ -290,13 +294,13 @@ impl AppState {
             let mut dy = 96u32;
             if let Some(hm) = hmon {
                 if GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx >= 96 {
-                    self.canvas.set_scale(dx as f32 / 96.0);
+                    self.canvas.set_scale((dx as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
                     return;
                 }
             }
             let dpi = GetDpiForWindow(self.hwnd);
             if dpi >= 96 {
-                self.canvas.set_scale(dpi as f32 / 96.0);
+                self.canvas.set_scale((dpi as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
             }
         }
     }
@@ -496,6 +500,9 @@ impl AppState {
         let w = self.cur_w.round().max(100.0) as i32;
         let h = self.cur_h.round().max(22.0) as i32;
 
+        self.sync_monitor_dpi();
+        self.canvas
+            .set_font_scale((self.cfg.font_size_px as f32) / 13.0);
         self.canvas.begin(w, h);
         let bg_a = ((245u32 * self.cfg.opacity_pct as u32) / 100).clamp(60, 250) as u8;
         let bot_a = ((248u32 * self.cfg.opacity_pct as u32) / 100).clamp(64, 252) as u8;
@@ -534,8 +541,13 @@ impl AppState {
         let (_, mon) = get_target_monitor(self.cfg.monitor_idx);
         let s = self.canvas.scale;
         let pw = (w as f32 * s).round() as i32;
-        let sx = mon.left + ((mon.right - mon.left) - pw) / 2;
-        let sy = mon.top + (8.0 * s).round() as i32;
+        let ph = (h as f32 * s).round() as i32;
+        let base_x = mon.left + ((mon.right - mon.left) - pw) / 2;
+        let base_y = mon.top + (8.0 * s).round() as i32;
+        let max_x = (mon.right - pw).max(mon.left);
+        let max_y = (mon.bottom - ph).max(mon.top);
+        let sx = (base_x + self.cfg.pos_offset_x).clamp(mon.left, max_x);
+        let sy = (base_y + self.cfg.pos_offset_y).clamp(mon.top, max_y);
         self.canvas.present(self.hwnd, sx, sy);
         unsafe {
             ensure_topmost(self.hwnd);
@@ -2851,11 +2863,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let s = st.canvas.scale.max(1.0);
             let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
             let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
-            st.handle_click(x, y, false);
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+            let cw = st.cur_w.round() as i32;
+            let ch = st.cur_h.round() as i32;
+            if st.mode == NotchMode::Expanded && x >= cw - 16 && y >= ch - 16 {
+                st.win_resize_start = Some((pt.x, pt.y, st.cfg.win_scale_pct));
+                st.win_resizing = true;
+                unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                }
+            } else {
+                st.win_drag_start = Some((pt.x, pt.y, st.cfg.pos_offset_x, st.cfg.pos_offset_y));
+                st.win_dragging = false;
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let st = app();
+            if st.win_resizing {
+                st.win_resizing = false;
+                st.win_resize_start = None;
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+                st.cfg.save();
+                return LRESULT(0);
+            }
+            if st.win_dragging {
+                st.win_dragging = false;
+                st.win_drag_start = None;
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+                st.cfg.save();
+                return LRESULT(0);
+            }
+            if st.win_drag_start.take().is_some() {
+                let s = st.canvas.scale.max(1.0);
+                let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+                let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+                st.handle_click(x, y, false);
+            }
             if let Some((f_idx, _, _)) = st.drag_pending.take() {
                 if let Some(p) = st.shelf_files.get(f_idx) {
                     let path = p.to_string_lossy().to_string();
@@ -2890,6 +2939,59 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             st.hover_x = x;
             st.hover_y = y;
 
+            if let Some((rx0, ry0, start_pct)) = st.win_resize_start {
+                if (wparam.0 & 0x0001) == 0 {
+                    st.win_resizing = false;
+                    st.win_resize_start = None;
+                    unsafe {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    }
+                    st.cfg.save();
+                } else {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+                    let delta = (pt.x - rx0) + (pt.y - ry0);
+                    let new_pct = ((start_pct as f32) + (delta as f32 * 0.25))
+                        .round()
+                        .clamp(75.0, 150.0) as u8;
+                    if new_pct != st.cfg.win_scale_pct {
+                        st.cfg.win_scale_pct = new_pct;
+                        st.render();
+                    }
+                    return LRESULT(0);
+                }
+            }
+
+            if let Some((sx0, sy0, ox0, oy0)) = st.win_drag_start {
+                if (wparam.0 & 0x0001) == 0 {
+                    if st.win_dragging {
+                        st.win_dragging = false;
+                        unsafe {
+                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        }
+                        st.cfg.save();
+                    }
+                    st.win_drag_start = None;
+                } else {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+                    let dx = pt.x - sx0;
+                    let dy = pt.y - sy0;
+                    if !st.win_dragging && (dx.abs() > 5 || dy.abs() > 5) {
+                        st.win_dragging = true;
+                        unsafe {
+                            windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                        }
+                    }
+                    if st.win_dragging {
+                        st.cfg.pos_offset_x = ox0 + dx;
+                        st.cfg.pos_offset_y = oy0 + dy;
+                        st.render();
+                        return LRESULT(0);
+                    }
+                }
+            }
+
             if let Some((f_idx, dx0, dy0)) = st.drag_pending {
                 if (x - dx0).abs() > 5 || (y - dy0).abs() > 5 {
                     st.drag_pending = None;
@@ -2905,20 +3007,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(hc) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(hc);
                 }
-                if st.cfg.hover_peek && !st.peek_timer_on {
-                    st.peek_timer_on = true;
-                    let _ = SetTimer(hwnd, TIMER_PEEK, 260, None);
-                }
                 st.render();
             } else if st.mode == NotchMode::Expanded {
-                let over_click = y < 38
-                    || (st.tab == Tab::Media && (y >= 200 || (86..=100).contains(&y)))
-                    || (st.tab == Tab::Focus && (y < 74 || y >= 170 || x >= 234))
-                    || (st.tab == Tab::Water && y >= 94)
-                    || (st.tab == Tab::Shelf && y >= 48)
-                    || (st.tab == Tab::Ask && y >= 44);
-                if let Ok(hc) = LoadCursorW(None, if over_click { IDC_HAND } else { IDC_ARROW }) {
-                    SetCursor(hc);
+                let cw = st.cur_w.round() as i32;
+                let ch = st.cur_h.round() as i32;
+                if x >= cw - 16 && y >= ch - 16 {
+                    if let Ok(hc) = LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_SIZENWSE) {
+                        SetCursor(hc);
+                    }
+                } else {
+                    let over_click = y < 38
+                        || (st.tab == Tab::Media && (y >= 200 || (86..=100).contains(&y)))
+                        || (st.tab == Tab::Focus && (y < 74 || y >= 170 || x >= 234))
+                        || (st.tab == Tab::Water && y >= 94)
+                        || (st.tab == Tab::Shelf && y >= 48)
+                        || (st.tab == Tab::Ask && y >= 44);
+                    if let Ok(hc) = LoadCursorW(None, if over_click { IDC_HAND } else { IDC_ARROW }) {
+                        SetCursor(hc);
+                    }
                 }
                 st.render();
             }
@@ -3429,7 +3535,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let dpi = (wparam.0 & 0xFFFF) as u32;
             if dpi >= 96 {
                 let st = app();
-                st.canvas.set_scale(dpi as f32 / 96.0);
+                st.canvas.set_scale((dpi as f32 / 96.0) * (st.cfg.win_scale_pct as f32 / 100.0));
                 st.render();
             }
             LRESULT(0)
@@ -3608,6 +3714,10 @@ fn main() {
             shelf_file_scroll: 0,
             shelf_clip_scroll: 0,
             drag_pending: None,
+            win_drag_start: None,
+            win_dragging: false,
+            win_resize_start: None,
+            win_resizing: false,
             pomo_running: false,
             pomo_phase: PomoPhase::Focus,
             pomo_secs,

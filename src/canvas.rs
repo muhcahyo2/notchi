@@ -118,6 +118,7 @@ pub struct Canvas {
     main: DibSurface,
     text_scratch: DibSurface,
     pub scale: f32,
+    pub font_scale: f32,
     font_sm: HFONT,
     font_md: HFONT,
     font_md_bold: HFONT,
@@ -131,6 +132,7 @@ impl Canvas {
             main: DibSurface::new(w, h),
             text_scratch: DibSurface::new(w, 64),
             scale: 1.0,
+            font_scale: 1.0,
             font_sm: make_font(13, false),
             font_md: make_font(15, false),
             font_md_bold: make_font(15, true),
@@ -140,11 +142,24 @@ impl Canvas {
     }
 
     pub fn set_scale(&mut self, scale: f32) {
-        let scale = scale.clamp(1.0, 3.0);
+        let scale = scale.clamp(0.75, 3.0);
         if (scale - self.scale).abs() < 0.02 {
             return;
         }
         self.scale = scale;
+        self.rebuild_fonts();
+    }
+
+    pub fn set_font_scale(&mut self, font_scale: f32) {
+        let font_scale = font_scale.clamp(0.75, 1.5);
+        if (font_scale - self.font_scale).abs() < 0.02 {
+            return;
+        }
+        self.font_scale = font_scale;
+        self.rebuild_fonts();
+    }
+
+    fn rebuild_fonts(&mut self) {
         unsafe {
             let _ = DeleteObject(self.font_sm);
             let _ = DeleteObject(self.font_md);
@@ -152,7 +167,8 @@ impl Canvas {
             let _ = DeleteObject(self.font_lg_bold);
             let _ = DeleteObject(self.font_xl_bold);
         }
-        let sc = |px: i32| ((px as f32) * scale).round() as i32;
+        let s = self.scale * self.font_scale;
+        let sc = |px: i32| ((px as f32) * s).round().max(8.0) as i32;
         self.font_sm = make_font(sc(13), false);
         self.font_md = make_font(sc(15), false);
         self.font_md_bold = make_font(sc(15), true);

@@ -44,6 +44,7 @@ struct SettingsState {
     water_reset_confirm: bool,
     hover_x: i32,
     hover_y: i32,
+    scroll_y: i32,
     tracking_leave: bool,
     status_note: String,
 }
@@ -94,6 +95,7 @@ pub fn open(parent_hwnd_raw: usize, cfg: Config) {
             water_reset_confirm: false,
             hover_x: -1,
             hover_y: -1,
+            scroll_y: 0,
             tracking_leave: false,
             status_note: String::new(),
         }));
@@ -160,6 +162,7 @@ impl SettingsState {
     }
 
     fn draw_row_toggle(&mut self, y: i32, title: &str, sub: &str, on: bool) {
+        let y = y - self.scroll_y;
         let a = if self.is_hover(162, y, 368, 48) { 20 } else { 12 };
         self.canvas
             .fill_rounded_rect(162.0, y as f32, 368.0, 48.0, 10.0, Color::rgba(255, 255, 255, a));
@@ -171,6 +174,7 @@ impl SettingsState {
     }
 
     fn draw_row_pill(&mut self, y: i32, title: &str, sub: &str, val: &str) {
+        let y = y - self.scroll_y;
         let hov = self.is_hover(162, y, 368, 48);
         self.canvas.fill_rounded_rect(
             162.0,
@@ -353,6 +357,18 @@ impl SettingsState {
                     &i18n::tr(K::SetLanguage),
                     &i18n::tr(K::SetLanguageSub),
                     &i18n::current_name(),
+                );
+                self.draw_row_pill(
+                    352,
+                    "Font Size",
+                    "Scale text size across the notch",
+                    &format!("{}px", self.cfg.font_size_px),
+                );
+                self.draw_row_pill(
+                    408,
+                    "Window Size",
+                    "Scale overall notch dimensions",
+                    &format!("{}%", self.cfg.win_scale_pct),
                 );
             }
             Category::Behavior => {
@@ -670,6 +686,7 @@ impl SettingsState {
             };
             if let Some(c) = next {
                 self.cat = c;
+                self.scroll_y = 0;
                 self.water_reset_confirm = false;
                 unsafe {
                     let _ = InvalidateRect(hwnd, None, false);
@@ -678,6 +695,7 @@ impl SettingsState {
             return;
         }
 
+        let y = y + self.scroll_y;
         match self.cat {
             Category::General => {
                 if (16..=64).contains(&y) {
@@ -707,6 +725,27 @@ impl SettingsState {
                     self.notify_parent(hwnd);
                 } else if (296..=344).contains(&y) {
                     self.cfg.lang = i18n::cycle_lang(&self.cfg.lang);
+                    self.notify_parent(hwnd);
+                } else if (352..=400).contains(&y) {
+                    self.cfg.font_size_px = match self.cfg.font_size_px {
+                        11 => 12,
+                        12 => 13,
+                        13 => 14,
+                        14 => 15,
+                        15 => 16,
+                        16 => 18,
+                        _ => 11,
+                    };
+                    self.notify_parent(hwnd);
+                } else if (408..=456).contains(&y) {
+                    self.cfg.win_scale_pct = match self.cfg.win_scale_pct {
+                        80 => 90,
+                        90 => 100,
+                        100 => 115,
+                        115 => 130,
+                        130 => 150,
+                        _ => 80,
+                    };
                     self.notify_parent(hwnd);
                 }
             }
@@ -1025,6 +1064,15 @@ unsafe extern "system" fn settings_wndproc(
                 let lx = (px as f32 / s).round() as i32;
                 let ly = (py as f32 / s).round() as i32;
                 st.handle_click(hwnd, lx, ly);
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                let step = if delta < 0 { 36 } else { -36 };
+                st.scroll_y = (st.scroll_y + step).clamp(0, 180);
+                let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
         }
