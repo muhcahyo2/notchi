@@ -1,0 +1,1038 @@
+use crate::canvas::{Canvas, Color};
+use crate::config::{self, Config};
+use crate::i18n::{self, K};
+use std::sync::Mutex;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, EnumDisplayMonitors, InvalidateRect, HDC, HMONITOR, PAINTSTRUCT,
+};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, LoadCursorW, PostMessageW,
+    RegisterClassW, SetCursor, SetForegroundWindow, ShowWindow, CS_HREDRAW, CS_VREDRAW, IDC_ARROW,
+    IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_PAINT, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+};
+
+pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8007;
+pub const WM_APP_WATER_TEST: u32 = 0x8008;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const CF_UNICODETEXT: u32 = 13;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    General,
+    Behavior,
+    Lyrics,
+    Pomodoro,
+    Water,
+    AskAi,
+    About,
+}
+
+struct SettingsState {
+    parent_hwnd: usize,
+    canvas: Canvas,
+    cfg: Config,
+    cat: Category,
+    water_reset_confirm: bool,
+    hover_x: i32,
+    hover_y: i32,
+    tracking_leave: bool,
+    status_note: String,
+}
+
+static UPDATED_CFG: Mutex<Option<Config>> = Mutex::new(None);
+static mut SETTINGS_HWND: HWND = HWND(std::ptr::null_mut());
+static mut SETTINGS_STATE: Option<Box<SettingsState>> = None;
+
+pub fn take_updated_config() -> Option<Config> {
+    UPDATED_CFG.lock().ok().and_then(|mut g| g.take())
+}
+
+pub fn open(parent_hwnd_raw: usize, cfg: Config) {
+    unsafe {
+        if !SETTINGS_HWND.0.is_null() {
+            let _ = ShowWindow(SETTINGS_HWND, SW_SHOW);
+            let _ = SetForegroundWindow(SETTINGS_HWND);
+            return;
+        }
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cls: Vec<u16> = "NotchiSettings\0".encode_utf16().collect();
+        let title: Vec<u16> = "Notchi Settings\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(settings_wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let dpi = GetDpiForWindow(HWND(parent_hwnd_raw as *mut _));
+        let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+        let w = (560.0 * scale).round() as i32;
+        let h = (456.0 * scale).round() as i32;
+        let sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
+        let sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+
+        let mut canvas = Canvas::new(w, h);
+        canvas.set_scale(scale);
+
+        SETTINGS_STATE = Some(Box::new(SettingsState {
+            parent_hwnd: parent_hwnd_raw,
+            canvas,
+            cfg,
+            cat: Category::General,
+            water_reset_confirm: false,
+            hover_x: -1,
+            hover_y: -1,
+            tracking_leave: false,
+            status_note: String::new(),
+        }));
+
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            sx,
+            sy,
+            w,
+            h,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .unwrap_or_default();
+
+        if !hwnd.0.is_null() {
+            SETTINGS_HWND = hwnd;
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        } else {
+            SETTINGS_STATE = None;
+        }
+    }
+}
+
+impl SettingsState {
+    fn notify_parent(&self, hwnd: HWND) {
+        i18n::set_lang(&self.cfg.lang);
+        self.cfg.save();
+        if let Ok(mut g) = UPDATED_CFG.lock() {
+            *g = Some(self.cfg.clone());
+        }
+        unsafe {
+            let _ = PostMessageW(
+                HWND(self.parent_hwnd as *mut _),
+                WM_APP_SETTINGS_CHANGED,
+                None,
+                None,
+            );
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+
+    fn is_hover(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        self.hover_x >= x && self.hover_x <= x + w && self.hover_y >= y && self.hover_y <= y + h
+    }
+
+    fn draw_toggle(&mut self, x: i32, y: i32, on: bool) {
+        let bg = if on {
+            Color::rgb(56, 189, 248)
+        } else {
+            Color::rgba(255, 255, 255, 34)
+        };
+        self.canvas
+            .fill_rounded_rect(x as f32, y as f32, 38.0, 20.0, 10.0, bg);
+        let kx = if on { x as f32 + 28.0 } else { x as f32 + 10.0 };
+        self.canvas
+            .fill_circle(kx, y as f32 + 10.0, 7.0, Color::rgb(248, 250, 252));
+    }
+
+    fn draw_row_toggle(&mut self, y: i32, title: &str, sub: &str, on: bool) {
+        let a = if self.is_hover(162, y, 368, 48) { 20 } else { 12 };
+        self.canvas
+            .fill_rounded_rect(162.0, y as f32, 368.0, 48.0, 10.0, Color::rgba(255, 255, 255, a));
+        self.canvas
+            .draw_text(title, 176, y + 5, 280, 18, Color::rgb(241, 245, 249), 2, false);
+        self.canvas
+            .draw_text(sub, 176, y + 24, 280, 17, Color::rgb(148, 163, 184), 0, false);
+        self.draw_toggle(478, y + 14, on);
+    }
+
+    fn draw_row_pill(&mut self, y: i32, title: &str, sub: &str, val: &str) {
+        let hov = self.is_hover(162, y, 368, 48);
+        self.canvas.fill_rounded_rect(
+            162.0,
+            y as f32,
+            368.0,
+            48.0,
+            10.0,
+            Color::rgba(255, 255, 255, if hov { 20 } else { 12 }),
+        );
+        self.canvas
+            .draw_text(title, 176, y + 5, 246, 18, Color::rgb(241, 245, 249), 2, false);
+        self.canvas
+            .draw_text(sub, 176, y + 24, 246, 17, Color::rgb(148, 163, 184), 0, false);
+        self.canvas.fill_rounded_rect(
+            428.0,
+            (y + 11) as f32,
+            90.0,
+            26.0,
+            8.0,
+            Color::rgba(56, 189, 248, if hov { 60 } else { 42 }),
+        );
+        self.canvas.draw_text_centered(
+            val,
+            428,
+            y + 11,
+            90,
+            26,
+            Color::rgb(125, 211, 252),
+            0,
+        );
+    }
+
+    fn draw_row_stepper(&mut self, y: i32, title: &str, val: &str) {
+        self.canvas.fill_rounded_rect(
+            162.0,
+            y as f32,
+            368.0,
+            44.0,
+            10.0,
+            Color::rgba(255, 255, 255, 12),
+        );
+        self.canvas
+            .draw_text(title, 176, y + 11, 220, 22, Color::rgb(241, 245, 249), 1, false);
+        let h_minus = self.is_hover(410, y + 9, 26, 26);
+        self.canvas.fill_rounded_rect(
+            410.0,
+            (y + 9) as f32,
+            26.0,
+            26.0,
+            7.0,
+            Color::rgba(255, 255, 255, if h_minus { 36 } else { 20 }),
+        );
+        self.canvas
+            .draw_text_centered("-", 410, y + 9, 26, 26, Color::rgb(226, 232, 240), 1);
+        self.canvas
+            .draw_text_centered(val, 438, y + 9, 52, 26, Color::rgb(248, 250, 252), 2);
+        let h_plus = self.is_hover(492, y + 9, 26, 26);
+        self.canvas.fill_rounded_rect(
+            492.0,
+            (y + 9) as f32,
+            26.0,
+            26.0,
+            7.0,
+            Color::rgba(255, 255, 255, if h_plus { 36 } else { 20 }),
+        );
+        self.canvas
+            .draw_text_centered("+", 492, y + 9, 26, 26, Color::rgb(226, 232, 240), 1);
+    }
+
+    fn render(&mut self, logical_w: i32, logical_h: i32) {
+        self.canvas.begin(logical_w, logical_h);
+        self.canvas.fill_rect_solid(Color::rgb(12, 14, 20));
+        self.canvas.fill_rounded_rect(
+            10.0,
+            10.0,
+            140.0,
+            (logical_h - 20) as f32,
+            12.0,
+            Color::rgba(255, 255, 255, 8),
+        );
+
+        let cats = [
+            (Category::General, i18n::tr(K::SetGeneral).into_owned(), 20),
+            (Category::Behavior, i18n::tr(K::SetBehavior).into_owned(), 58),
+            (Category::Lyrics, i18n::tr(K::SetLyrics).into_owned(), 96),
+            (Category::Pomodoro, "Pomodoro".to_string(), 134),
+            (Category::Water, i18n::tr(K::SetWater).into_owned(), 172),
+            (Category::AskAi, "Ask AI".to_string(), 210),
+            (Category::About, i18n::tr(K::SetGuide).into_owned(), 248),
+        ];
+        for (c, lbl, cy) in cats {
+            let act = self.cat == c;
+            let hov = self.is_hover(18, cy, 124, 30);
+            if act {
+                self.canvas.fill_rounded_rect(
+                    18.0,
+                    cy as f32,
+                    124.0,
+                    30.0,
+                    8.0,
+                    Color::rgba(56, 189, 248, 45),
+                );
+            } else if hov {
+                self.canvas.fill_rounded_rect(
+                    18.0,
+                    cy as f32,
+                    124.0,
+                    30.0,
+                    8.0,
+                    Color::rgba(255, 255, 255, 16),
+                );
+            }
+            let ic = if act {
+                Color::rgb(125, 211, 252)
+            } else {
+                Color::rgb(148, 163, 184)
+            };
+            match c {
+                Category::General => self.canvas.draw_icon_gear(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::Behavior => self.canvas.draw_icon_speaker(32.0, cy as f32 + 15.0, 11.0, self.cfg.dnd_mode, ic),
+                Category::Lyrics => self.canvas.draw_icon_note(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::Pomodoro => self.canvas.draw_icon_timer(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::Water => self.canvas.draw_icon_drop(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::AskAi => self.canvas.draw_icon_sparkle(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::About => self.canvas.draw_icon_folder(32.0, cy as f32 + 15.0, 11.0, ic),
+            }
+            self.canvas.draw_text(&lbl, 46, cy, 88, 30, ic, 1, false);
+        }
+
+        self.canvas.draw_text(
+            "Notchi 0.7.20",
+            24,
+            logical_h - 34,
+            110,
+            20,
+            Color::rgb(100, 116, 139),
+            0,
+            false,
+        );
+
+        match self.cat {
+            Category::General => {
+                self.draw_row_toggle(
+                    16,
+                    &i18n::tr(K::SetAutostart),
+                    &i18n::tr(K::SetAutostartSub),
+                    config::is_autostart_enabled(),
+                );
+                self.draw_row_toggle(
+                    72,
+                    "Minimal Pill",
+                    &i18n::tr(K::SetMinimalSub),
+                    self.cfg.minimal_pill,
+                );
+                self.draw_row_toggle(
+                    128,
+                    &i18n::tr(K::SetFullscreen),
+                    &i18n::tr(K::SetFullscreenSub),
+                    self.cfg.hide_fullscreen,
+                );
+                self.draw_row_pill(
+                    184,
+                    &i18n::tr(K::SetOpacity),
+                    &i18n::tr(K::SetOpacitySub),
+                    &format!("{}%", self.cfg.opacity_pct),
+                );
+                let disp = if self.cfg.monitor_idx == 0 {
+                    i18n::tr(K::Primary).into_owned()
+                } else {
+                    format!("Display {}", self.cfg.monitor_idx + 1)
+                };
+                self.draw_row_pill(
+                    240,
+                    &i18n::tr(K::SetDisplay),
+                    &i18n::tr(K::SetDisplaySub),
+                    &disp,
+                );
+                self.draw_row_pill(
+                    296,
+                    &i18n::tr(K::SetLanguage),
+                    &i18n::tr(K::SetLanguageSub),
+                    &i18n::current_name(),
+                );
+            }
+            Category::Behavior => {
+                self.draw_row_toggle(
+                    16,
+                    &i18n::tr(K::SetDnd),
+                    &i18n::tr(K::SetDndSub),
+                    self.cfg.dnd_mode,
+                );
+                self.draw_row_toggle(
+                    72,
+                    &i18n::tr(K::SetHoverPeek),
+                    &i18n::tr(K::SetHoverPeekSub),
+                    self.cfg.hover_peek,
+                );
+                self.draw_row_toggle(
+                    128,
+                    &i18n::tr(K::SetChimes),
+                    &i18n::tr(K::SetChimesSub),
+                    self.cfg.chimes_enabled,
+                );
+                self.draw_row_toggle(
+                    184,
+                    &i18n::tr(K::SetRememberClip),
+                    &i18n::tr(K::SetRememberClipSub),
+                    self.cfg.remember_clipboard,
+                );
+                self.draw_row_toggle(
+                    240,
+                    &i18n::tr(K::SetRememberShelf),
+                    &i18n::tr(K::SetRememberShelfSub),
+                    self.cfg.remember_shelf,
+                );
+            }
+            Category::Lyrics => {
+                self.draw_row_toggle(
+                    16,
+                    "Synced Lyrics (LRCLIB)",
+                    &i18n::tr(K::SetLyricsSub),
+                    self.cfg.lyrics_enabled,
+                );
+                self.draw_row_pill(
+                    72,
+                    &i18n::tr(K::SetCollapsedLines),
+                    &i18n::tr(K::SetCollapsedLinesSub),
+                    &format!("{} lines", self.cfg.lyrics_lines),
+                );
+                let off = match self.cfg.lyrics_offset_ms {
+                    0 => "0s",
+                    300 => "+0.3s",
+                    600 => "+0.6s",
+                    _ => "+1.0s",
+                };
+                self.draw_row_pill(
+                    128,
+                    &i18n::tr(K::SetTimingOffset),
+                    &i18n::tr(K::SetTimingOffsetSub),
+                    off,
+                );
+            }
+            Category::Pomodoro => {
+                self.draw_row_stepper(16, "Focus Duration", &format!("{}m", self.cfg.pomo_focus_min));
+                self.draw_row_stepper(68, "Short Break", &format!("{}m", self.cfg.pomo_short_min));
+                self.draw_row_stepper(120, "Long Break", &format!("{}m", self.cfg.pomo_long_min));
+                self.draw_row_pill(
+                    172,
+                    "Focus Today",
+                    &format!(
+                        "{} min ({} sessions)",
+                        self.cfg.focus_today_min, self.cfg.focus_today_sessions
+                    ),
+                    "Reset",
+                );
+            }
+            Category::Water => {
+                self.draw_row_toggle(
+                    16,
+                    &i18n::tr(K::SetWaterRem),
+                    &i18n::tr(K::SetWaterRemSub),
+                    self.cfg.water_reminders,
+                );
+                self.draw_row_pill(
+                    70,
+                    &i18n::tr(K::SetDailyGoal),
+                    &i18n::tr(K::SetDailyGoalSub),
+                    &format!("{:.1} L", self.cfg.water_goal_ml as f32 / 1000.0),
+                );
+                self.draw_row_pill(
+                    124,
+                    &i18n::tr(K::SetBottleSize),
+                    &i18n::tr(K::SetBottleSizeSub),
+                    &format!("{} ml", self.cfg.water_bottle_ml),
+                );
+                let intv = if self.cfg.water_interval_min == 0 {
+                    format!("Auto ({}m)", self.cfg.effective_water_interval_min())
+                } else {
+                    format!("Every {}m", self.cfg.water_interval_min)
+                };
+                self.draw_row_pill(
+                    178,
+                    &i18n::tr(K::SetWaterIntv),
+                    &i18n::tr(K::SetWaterIntvSub),
+                    &intv,
+                );
+                self.draw_row_stepper(232, "Active From", &format!("{:02}:00", self.cfg.water_start_hour));
+                self.draw_row_stepper(284, "Active Until", &format!("{:02}:00", self.cfg.water_end_hour));
+
+                self.canvas.fill_rounded_rect(
+                    162.0,
+                    342.0,
+                    178.0,
+                    30.0,
+                    8.0,
+                    Color::rgba(56, 189, 248, if self.is_hover(162, 342, 178, 30) { 60 } else { 42 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Test Alert",
+                    162,
+                    342,
+                    178,
+                    30,
+                    Color::rgb(125, 211, 252),
+                    0,
+                );
+                let (rbg, rfg, rlbl) = if self.water_reset_confirm {
+                    (
+                        Color::rgba(248, 113, 113, 55),
+                        Color::rgb(252, 165, 165),
+                        "Sure? Reset",
+                    )
+                } else {
+                    (
+                        Color::rgba(255, 255, 255, if self.is_hover(352, 342, 178, 30) { 28 } else { 16 }),
+                        Color::rgb(203, 213, 225),
+                        "Reset Today",
+                    )
+                };
+                self.canvas
+                    .fill_rounded_rect(352.0, 342.0, 178.0, 30.0, 8.0, rbg);
+                self.canvas
+                    .draw_text_centered(rlbl, 352, 342, 178, 30, rfg, 0);
+            }
+            Category::AskAi => {
+                let key_disp = if self.cfg.gemini_api_key.is_empty() {
+                    "Not set".to_string()
+                } else {
+                    let k = &self.cfg.gemini_api_key;
+                    if k.len() > 8 {
+                        format!("{}...{}", &k[..4], &k[k.len() - 4..])
+                    } else {
+                        "Set".to_string()
+                    }
+                };
+                self.draw_row_pill(16, "Gemini API Key", &key_disp, "Paste Key");
+                self.draw_row_pill(72, "Remove API Key", "Clear stored Gemini key", "Remove");
+                self.canvas.fill_rounded_rect(
+                    162.0,
+                    132.0,
+                    368.0,
+                    120.0,
+                    10.0,
+                    Color::rgba(255, 255, 255, 10),
+                );
+                self.canvas.draw_text(
+                    "Smart Calc, Units, Currency & Commands",
+                    176,
+                    140,
+                    340,
+                    20,
+                    Color::rgb(241, 245, 249),
+                    2,
+                    false,
+                );
+                self.canvas.draw_text(
+                    "Try: 20% off 150000  |  100 usd to idr  |  72 f to c  |  timer 10m",
+                    176,
+                    164,
+                    340,
+                    20,
+                    Color::rgb(125, 211, 252),
+                    0,
+                    false,
+                );
+                self.canvas.draw_text(
+                    "Slash: /ocr  /pick  /dnd  /water  /pomo 25  /clear  /settings",
+                    176,
+                    190,
+                    340,
+                    20,
+                    Color::rgb(148, 163, 184),
+                    0,
+                    false,
+                );
+                self.canvas.draw_text(
+                    "AI Modes: Ask, Translate (ID/EN), Fix Grammar, Summarize",
+                    176,
+                    216,
+                    340,
+                    20,
+                    Color::rgb(148, 163, 184),
+                    0,
+                    false,
+                );
+            }
+            Category::About => {
+                self.canvas.fill_rounded_rect(
+                    162.0,
+                    16.0,
+                    368.0,
+                    268.0,
+                    12.0,
+                    Color::rgba(255, 255, 255, 10),
+                );
+                self.canvas.draw_text(
+                    "Notchi 0.7.20 — Living Notch for Windows",
+                    178,
+                    28,
+                    336,
+                    24,
+                    Color::rgb(248, 250, 252),
+                    2,
+                    false,
+                );
+                let tips = [
+                    "• Click Notch: Media, Focus/Stopwatch/Notes, Water, Shelf",
+                    "• Ctrl + Alt + Space: Ask AI, Calc, Currency & /commands",
+                    "• Ctrl + Alt + T: Smart Screen OCR  |  /pick: Color Picker",
+                    "• Shelf Drag-Out: Drag files from Shelf into any app",
+                    "• Media Seek: Click anywhere on the song progress bar",
+                    "• Safe Clipboard: Ignores password-manager secrets",
+                    "• Custom Langs: Drop <code>.ini into langs\\ folder",
+                ];
+                for (i, line) in tips.iter().enumerate() {
+                    self.canvas.draw_text(
+                        line,
+                        178,
+                        64 + i as i32 * 28,
+                        336,
+                        22,
+                        Color::rgb(203, 213, 225),
+                        0,
+                        false,
+                    );
+                }
+
+                self.canvas.fill_rounded_rect(
+                    162.0,
+                    298.0,
+                    178.0,
+                    32.0,
+                    8.0,
+                    Color::rgba(56, 189, 248, if self.is_hover(162, 298, 178, 32) { 60 } else { 42 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Open Config Folder",
+                    162,
+                    298,
+                    178,
+                    32,
+                    Color::rgb(125, 211, 252),
+                    0,
+                );
+                self.canvas.fill_rounded_rect(
+                    352.0,
+                    298.0,
+                    178.0,
+                    32.0,
+                    8.0,
+                    Color::rgba(255, 255, 255, if self.is_hover(352, 298, 178, 32) { 28 } else { 16 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Open langs/ (+Template)",
+                    352,
+                    298,
+                    178,
+                    32,
+                    Color::rgb(203, 213, 225),
+                    0,
+                );
+
+                if !self.status_note.is_empty() {
+                    self.canvas.draw_text(
+                        &self.status_note.clone(),
+                        166,
+                        342,
+                        360,
+                        22,
+                        Color::rgb(125, 211, 252),
+                        0,
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    fn handle_click(&mut self, hwnd: HWND, x: i32, y: i32) {
+        if x < 152 {
+            let next = if (20..=50).contains(&y) {
+                Some(Category::General)
+            } else if (58..=88).contains(&y) {
+                Some(Category::Behavior)
+            } else if (96..=126).contains(&y) {
+                Some(Category::Lyrics)
+            } else if (134..=164).contains(&y) {
+                Some(Category::Pomodoro)
+            } else if (172..=202).contains(&y) {
+                Some(Category::Water)
+            } else if (210..=240).contains(&y) {
+                Some(Category::AskAi)
+            } else if (248..=278).contains(&y) {
+                Some(Category::About)
+            } else {
+                None
+            };
+            if let Some(c) = next {
+                self.cat = c;
+                self.water_reset_confirm = false;
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            return;
+        }
+
+        match self.cat {
+            Category::General => {
+                if (16..=64).contains(&y) {
+                    let cur = config::is_autostart_enabled();
+                    config::set_autostart(!cur);
+                    unsafe {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                } else if (72..=120).contains(&y) {
+                    self.cfg.minimal_pill = !self.cfg.minimal_pill;
+                    self.notify_parent(hwnd);
+                } else if (128..=176).contains(&y) {
+                    self.cfg.hide_fullscreen = !self.cfg.hide_fullscreen;
+                    self.notify_parent(hwnd);
+                } else if (184..=232).contains(&y) {
+                    self.cfg.opacity_pct = match self.cfg.opacity_pct {
+                        40 => 60,
+                        60 => 75,
+                        75 => 90,
+                        90 => 100,
+                        _ => 40,
+                    };
+                    self.notify_parent(hwnd);
+                } else if (240..=288).contains(&y) {
+                    let count = count_monitors().max(1);
+                    self.cfg.monitor_idx = (self.cfg.monitor_idx + 1) % count;
+                    self.notify_parent(hwnd);
+                } else if (296..=344).contains(&y) {
+                    self.cfg.lang = i18n::cycle_lang(&self.cfg.lang);
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::Behavior => {
+                if (16..=64).contains(&y) {
+                    self.cfg.dnd_mode = !self.cfg.dnd_mode;
+                    self.notify_parent(hwnd);
+                } else if (72..=120).contains(&y) {
+                    self.cfg.hover_peek = !self.cfg.hover_peek;
+                    self.notify_parent(hwnd);
+                } else if (128..=176).contains(&y) {
+                    self.cfg.chimes_enabled = !self.cfg.chimes_enabled;
+                    self.notify_parent(hwnd);
+                } else if (184..=232).contains(&y) {
+                    self.cfg.remember_clipboard = !self.cfg.remember_clipboard;
+                    if !self.cfg.remember_clipboard {
+                        self.cfg.saved_clips.clear();
+                    }
+                    self.notify_parent(hwnd);
+                } else if (240..=288).contains(&y) {
+                    self.cfg.remember_shelf = !self.cfg.remember_shelf;
+                    if !self.cfg.remember_shelf {
+                        self.cfg.saved_shelf.clear();
+                    }
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::Lyrics => {
+                if (16..=64).contains(&y) {
+                    self.cfg.lyrics_enabled = !self.cfg.lyrics_enabled;
+                    self.notify_parent(hwnd);
+                } else if (72..=120).contains(&y) {
+                    self.cfg.lyrics_lines = match self.cfg.lyrics_lines {
+                        1 => 2,
+                        2 => 3,
+                        3 => 5,
+                        _ => 1,
+                    };
+                    self.notify_parent(hwnd);
+                } else if (128..=176).contains(&y) {
+                    self.cfg.lyrics_offset_ms = match self.cfg.lyrics_offset_ms {
+                        0 => 300,
+                        300 => 600,
+                        600 => 1000,
+                        _ => 0,
+                    };
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::Pomodoro => {
+                let delta = if (410..=436).contains(&x) {
+                    -1
+                } else if (492..=518).contains(&x) {
+                    1
+                } else {
+                    0
+                };
+                if delta != 0 {
+                    if (16..=60).contains(&y) {
+                        self.cfg.pomo_focus_min =
+                            (self.cfg.pomo_focus_min as i32 + delta * 5).clamp(5, 90) as u32;
+                        self.notify_parent(hwnd);
+                    } else if (68..=112).contains(&y) {
+                        self.cfg.pomo_short_min =
+                            (self.cfg.pomo_short_min as i32 + delta).clamp(1, 30) as u32;
+                        self.notify_parent(hwnd);
+                    } else if (120..=164).contains(&y) {
+                        self.cfg.pomo_long_min =
+                            (self.cfg.pomo_long_min as i32 + delta * 5).clamp(5, 60) as u32;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (172..=220).contains(&y) && x >= 428 {
+                    self.cfg.focus_today_min = 0;
+                    self.cfg.focus_today_sessions = 0;
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::Water => {
+                if (16..=64).contains(&y) {
+                    self.cfg.water_reminders = !self.cfg.water_reminders;
+                    self.notify_parent(hwnd);
+                } else if (70..=118).contains(&y) {
+                    self.cfg.water_goal_ml = match self.cfg.water_goal_ml {
+                        1500 => 2000,
+                        2000 => 2500,
+                        2500 => 3000,
+                        _ => 1500,
+                    };
+                    self.notify_parent(hwnd);
+                } else if (124..=172).contains(&y) {
+                    self.cfg.water_bottle_ml = match self.cfg.water_bottle_ml {
+                        250 => 350,
+                        350 => 500,
+                        500 => 750,
+                        _ => 250,
+                    };
+                    self.cfg.water_bottle_rem_ml =
+                        self.cfg.water_bottle_rem_ml.min(self.cfg.water_bottle_ml);
+                    self.notify_parent(hwnd);
+                } else if (178..=226).contains(&y) {
+                    self.cfg.water_interval_min = match self.cfg.water_interval_min {
+                        0 => 30,
+                        30 => 45,
+                        45 => 60,
+                        60 => 90,
+                        _ => 0,
+                    };
+                    self.notify_parent(hwnd);
+                } else if (232..=276).contains(&y) {
+                    let delta = if (410..=436).contains(&x) {
+                        -1i32
+                    } else if (492..=518).contains(&x) {
+                        1i32
+                    } else {
+                        0
+                    };
+                    if delta != 0 {
+                        self.cfg.water_start_hour =
+                            (self.cfg.water_start_hour as i32 + delta).rem_euclid(24) as u8;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (284..=328).contains(&y) {
+                    let delta = if (410..=436).contains(&x) {
+                        -1i32
+                    } else if (492..=518).contains(&x) {
+                        1i32
+                    } else {
+                        0
+                    };
+                    if delta != 0 {
+                        self.cfg.water_end_hour =
+                            (self.cfg.water_end_hour as i32 + delta).rem_euclid(24) as u8;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (342..=372).contains(&y) {
+                    if (162..=340).contains(&x) {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(self.parent_hwnd as *mut _),
+                                WM_APP_WATER_TEST,
+                                None,
+                                None,
+                            );
+                        }
+                    } else if (352..=530).contains(&x) {
+                        if self.water_reset_confirm {
+                            self.water_reset_confirm = false;
+                            self.cfg.water_ml_today = 0;
+                            self.cfg.water_bottle_rem_ml = self.cfg.water_bottle_ml;
+                            self.cfg.water_refills_today = 0;
+                            self.notify_parent(hwnd);
+                        } else {
+                            self.water_reset_confirm = true;
+                            unsafe {
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        }
+                    }
+                }
+            }
+            Category::AskAi => {
+                if (16..=64).contains(&y) && x >= 428 {
+                    if let Some(txt) = read_clipboard_text() {
+                        let k = txt.trim().to_string();
+                        if !k.is_empty() {
+                            self.cfg.gemini_api_key = k;
+                            self.notify_parent(hwnd);
+                        }
+                    }
+                } else if (72..=120).contains(&y) && x >= 428 {
+                    self.cfg.gemini_api_key.clear();
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::About => {
+                if (298..=330).contains(&y) {
+                    if (162..=340).contains(&x) {
+                        let p = config::config_path();
+                        if let Some(dir) = p.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                            shell_open(&dir.to_string_lossy());
+                        }
+                    } else if (352..=530).contains(&x) {
+                        let dir = i18n::export_template();
+                        self.status_note = format!("Saved template.ini in {}", dir.display());
+                        shell_open(&dir.to_string_lossy());
+                        unsafe {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shell_open(target: &str) {
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let f: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(f.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOW,
+        );
+    }
+}
+
+fn count_monitors() -> u8 {
+    unsafe extern "system" fn cb(
+        _hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let cnt = &mut *(data.0 as *mut u8);
+        *cnt = cnt.saturating_add(1);
+        BOOL(1)
+    }
+    let mut count = 0u8;
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut count as *mut u8 as isize));
+    }
+    count
+}
+
+fn read_clipboard_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let mut res = None;
+        if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
+            let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 && len < 512 {
+                    len += 1;
+                }
+                res = Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)));
+                let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+            }
+        }
+        let _ = CloseClipboard();
+        res
+    }
+}
+
+unsafe extern "system" fn settings_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let pw = (rc.right - rc.left).max(1);
+            let ph = (rc.bottom - rc.top).max(1);
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                let s = st.canvas.scale.max(1.0);
+                let lw = (pw as f32 / s).round() as i32;
+                let lh = (ph as f32 / s).round() as i32;
+                st.render(lw, lh);
+                st.canvas.blit_to_hdc(hdc);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                if !st.tracking_leave {
+                    st.tracking_leave = true;
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                let s = st.canvas.scale.max(1.0);
+                st.hover_x = (px as f32 / s).round() as i32;
+                st.hover_y = (py as f32 / s).round() as i32;
+                let over_btn = st.hover_x < 152 || st.hover_y >= 16;
+                let cur_id = if over_btn { IDC_HAND } else { IDC_ARROW };
+                if let Ok(hc) = LoadCursorW(None, cur_id) {
+                    SetCursor(hc);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                st.tracking_leave = false;
+                st.hover_x = -1;
+                st.hover_y = -1;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                let s = st.canvas.scale.max(1.0);
+                let lx = (px as f32 / s).round() as i32;
+                let ly = (py as f32 / s).round() as i32;
+                st.handle_click(hwnd, lx, ly);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            SETTINGS_HWND = HWND(std::ptr::null_mut());
+            SETTINGS_STATE = None;
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

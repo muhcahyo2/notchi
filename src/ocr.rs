@@ -1,0 +1,345 @@
+use std::sync::Mutex;
+use windows::core::PCWSTR;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::DataWriter;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, FillRect, GetDC, GetPixel, Rectangle, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, OUT_TT_PRECIS, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, LoadCursorW, PostMessageW,
+    RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, IDC_CROSS, LWA_ALPHA, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+pub const WM_APP_TOAST: u32 = 0x8003;
+const CF_UNICODETEXT: u32 = 13;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnipMode {
+    Ocr,
+    Eyedropper,
+}
+
+static TOAST_MSG: Mutex<Option<String>> = Mutex::new(None);
+static mut SNIP_HWND: HWND = HWND(std::ptr::null_mut());
+static mut PARENT_HWND: usize = 0;
+static mut SNIP_MODE: SnipMode = SnipMode::Ocr;
+static mut DRAGGING: bool = false;
+static mut START_PT: POINT = POINT { x: 0, y: 0 };
+static mut CUR_PT: POINT = POINT { x: 0, y: 0 };
+static mut VX: i32 = 0;
+static mut VY: i32 = 0;
+
+pub fn take_toast() -> Option<String> {
+    TOAST_MSG.lock().ok().and_then(|mut g| g.take())
+}
+
+pub fn set_toast(hwnd_raw: usize, msg: String) {
+    if let Ok(mut g) = TOAST_MSG.lock() {
+        *g = Some(msg);
+    }
+    unsafe {
+        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_TOAST, None, None);
+    }
+}
+
+pub fn start_snip(parent_hwnd_raw: usize) {
+    open_overlay(parent_hwnd_raw, SnipMode::Ocr);
+}
+
+pub fn start_eyedropper(parent_hwnd_raw: usize) {
+    open_overlay(parent_hwnd_raw, SnipMode::Eyedropper);
+}
+
+fn open_overlay(parent_hwnd_raw: usize, mode: SnipMode) {
+    unsafe {
+        if !SNIP_HWND.0.is_null() {
+            return;
+        }
+        PARENT_HWND = parent_hwnd_raw;
+        SNIP_MODE = mode;
+        VX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        VY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cls: Vec<u16> = "NotchiSnipOverlay\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(snip_wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(cls.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            VX,
+            VY,
+            vw,
+            vh,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .unwrap_or_default();
+
+        if !hwnd.0.is_null() {
+            SNIP_HWND = hwnd;
+            DRAGGING = false;
+            let alpha = if mode == SnipMode::Eyedropper { 35 } else { 90 };
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn snip_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN => {
+            if wparam.0 as u16 == VK_ESCAPE.0 {
+                SNIP_HWND = HWND(std::ptr::null_mut());
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if SNIP_MODE == SnipMode::Eyedropper {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                SNIP_HWND = HWND(std::ptr::null_mut());
+                let _ = DestroyWindow(hwnd);
+                pick_color_at(PARENT_HWND, x + VX, y + VY);
+                return LRESULT(0);
+            }
+            START_PT = POINT { x, y };
+            CUR_PT = START_PT;
+            DRAGGING = true;
+            windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if DRAGGING {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                CUR_PT = POINT { x, y };
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if DRAGGING {
+                DRAGGING = false;
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                let x0 = START_PT.x.min(CUR_PT.x) + VX;
+                let y0 = START_PT.y.min(CUR_PT.y) + VY;
+                let w = (START_PT.x - CUR_PT.x).abs();
+                let h = (START_PT.y - CUR_PT.y).abs();
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                SNIP_HWND = HWND(std::ptr::null_mut());
+                let _ = DestroyWindow(hwnd);
+                if w >= 8 && h >= 8 {
+                    run_ocr_on_rect(PARENT_HWND, x0, y0, w, h);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = std::mem::zeroed();
+            let hdc = windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+            let bg = CreateSolidBrush(COLORREF(0x00000000));
+            FillRect(hdc, &rc, bg);
+            let _ = DeleteObject(bg);
+
+            // Instruction hint at top center of primary area
+            let hint = if SNIP_MODE == SnipMode::Eyedropper {
+                "Click any pixel to copy #HEX color  •  Esc to cancel"
+            } else {
+                "Drag area to copy text (OCR)  •  Esc to cancel"
+            };
+            let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+            let font = CreateFontW(
+                18,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_TT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                ANTIALIASED_QUALITY.0 as u32,
+                DEFAULT_PITCH.0 as u32,
+                PCWSTR(face.as_ptr()),
+            );
+            let old_f = SelectObject(hdc, font);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, COLORREF(0x00FFFFFF));
+            let mut trc = RECT {
+                left: 0,
+                top: 48,
+                right: rc.right,
+                bottom: 84,
+            };
+            let mut whint: Vec<u16> = hint.encode_utf16().collect();
+            windows::Win32::Graphics::Gdi::DrawTextW(
+                hdc,
+                &mut whint,
+                &mut trc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old_f);
+            let _ = DeleteObject(font);
+
+            if DRAGGING {
+                let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFAA33));
+                let brush = CreateSolidBrush(COLORREF(0x00222222));
+                let old_p = SelectObject(hdc, pen);
+                let old_b = SelectObject(hdc, brush);
+                let _ = Rectangle(
+                    hdc,
+                    START_PT.x.min(CUR_PT.x),
+                    START_PT.y.min(CUR_PT.y),
+                    START_PT.x.max(CUR_PT.x),
+                    START_PT.y.max(CUR_PT.y),
+                );
+                SelectObject(hdc, old_p);
+                SelectObject(hdc, old_b);
+                let _ = DeleteObject(pen);
+                let _ = DeleteObject(brush);
+            }
+            let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn pick_color_at(parent_raw: usize, x: i32, y: i32) {
+    unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, x, y);
+        ReleaseDC(None, dc);
+        let r = c.0 & 0xFF;
+        let g = (c.0 >> 8) & 0xFF;
+        let b = (c.0 >> 16) & 0xFF;
+        let hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
+        copy_to_clipboard(&hex);
+        set_toast(parent_raw, format!("Color copied: {}", hex));
+    }
+}
+
+fn run_ocr_on_rect(parent_raw: usize, x: i32, y: i32, w: i32, h: i32) {
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        if let Ok(hbmp) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem_dc, hbmp);
+            let _ = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
+            std::ptr::copy_nonoverlapping(bits as *const u8, pixels.as_mut_ptr(), pixels.len());
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbmp);
+        }
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+    }
+
+    for px in pixels.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+
+    std::thread::spawn(move || {
+        let res = ocr_recognize(&pixels, w, h);
+        match res {
+            Ok(txt) if !txt.trim().is_empty() => {
+                let clean = txt.trim().to_string();
+                let count = clean.chars().count();
+                copy_to_clipboard(&clean);
+                set_toast(parent_raw, format!("OCR copied ({} chars)", count));
+            }
+            Ok(_) => set_toast(parent_raw, "OCR: no text found".into()),
+            Err(e) => set_toast(parent_raw, format!("OCR error: {}", e)),
+        }
+    });
+}
+
+fn ocr_recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
+    let writer = DataWriter::new().map_err(|e| e.to_string())?;
+    writer.WriteBytes(pixels).map_err(|e| e.to_string())?;
+    let buf = writer.DetachBuffer().map_err(|e| e.to_string())?;
+    let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, w, h)
+        .map_err(|e| e.to_string())?;
+    let engine =
+        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| "No OCR language installed")?;
+    let op = engine.RecognizeAsync(&bmp).map_err(|e| e.to_string())?;
+    let result = op.get().map_err(|e| e.to_string())?;
+    Ok(result.Text().map(|h| h.to_string()).unwrap_or_default())
+}
+
+pub fn copy_to_clipboard(text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
+                let ptr = GlobalLock(hmem) as *mut u16;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                    let _ = GlobalUnlock(hmem);
+                    let _ = SetClipboardData(
+                        CF_UNICODETEXT,
+                        windows::Win32::Foundation::HANDLE(hmem.0),
+                    );
+                }
+            }
+            let _ = CloseClipboard();
+        }
+    }
+}
