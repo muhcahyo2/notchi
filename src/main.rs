@@ -47,8 +47,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
-    TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE,
+    VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, SHQueryUserNotificationState, ShellExecuteW,
@@ -63,13 +63,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_CHAR, WM_CLIPBOARDUPDATE,
     WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_POPUP,
     WS_THICKFRAME,
 };
 
 const HOTKEY_ASK: i32 = 1;
 const HOTKEY_OCR: i32 = 2;
+const HOTKEY_MIC: i32 = 3;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_HUD: usize = 2;
@@ -79,6 +80,7 @@ const TIMER_LYRICS: usize = 5;
 const TIMER_MINUTE: usize = 6;
 const TIMER_PEEK: usize = 7;
 const TIMER_QUICK: usize = 8;
+const TIMER_CAPS: usize = 9;
 
 const CF_UNICODETEXT: u32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -210,6 +212,9 @@ struct AppState {
     tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
     taskbar_created_msg: u32,
     hidden_fs: bool,
+    mic_active: bool,
+    cam_active: bool,
+    caps_on: bool,
 }
 
 static mut APP: Option<Box<AppState>> = None;
@@ -734,6 +739,18 @@ impl AppState {
                     false,
                 );
             }
+        }
+
+        // Dynamic Island style privacy indicator dots (orange = mic, green = camera)
+        let mut dot_x = w as f32 - 8.0;
+        if self.cam_active {
+            self.canvas
+                .fill_circle(dot_x, 8.0, 3.0, Color::rgb(52, 211, 153));
+            dot_x -= 8.0;
+        }
+        if self.mic_active {
+            self.canvas
+                .fill_circle(dot_x, 8.0, 3.0, Color::rgb(251, 146, 60));
         }
     }
 
@@ -2550,6 +2567,23 @@ impl AppState {
             self.render();
             return;
         }
+        if let Some(res) = calc::eval_utility(&q) {
+            ocr::copy_to_clipboard(&res);
+            self.ask_answer = format!("Copied: {}", res);
+            self.render();
+            return;
+        }
+        if low == "/audio" {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            if let Some(name) = audio::cycle_audio_output() {
+                self.ask_answer = format!("Audio: {}", name);
+            } else {
+                self.ask_answer = "Only 1 active audio output.".into();
+            }
+            self.render();
+            return;
+        }
         if let Some(calc::EvalOutcome::Ready(res)) = calc::eval_ext(&q, self.hwnd.0 as usize) {
             ocr::copy_to_clipboard(&res);
             self.ask_answer = format!("Copied: {}", res);
@@ -2873,6 +2907,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DragAcceptFiles(hwnd, true);
             let _ = RegisterHotKey(hwnd, HOTKEY_ASK, MOD_CONTROL | MOD_ALT, VK_SPACE.0 as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_OCR, MOD_CONTROL | MOD_ALT, b'T' as u32);
+            let _ = RegisterHotKey(hwnd, HOTKEY_MIC, MOD_CONTROL | MOD_ALT, b'M' as u32);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2880,6 +2915,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = RemoveClipboardFormatListener(hwnd);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ASK);
             let _ = UnregisterHotKey(hwnd, HOTKEY_OCR);
+            let _ = UnregisterHotKey(hwnd, HOTKEY_MIC);
             tray::remove_tray(hwnd, st.tray_icon);
             updater::apply_staged_update(false);
             PostQuitMessage(0);
@@ -2896,6 +2932,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 HOTKEY_OCR => {
                     ocr::start_snip(hwnd.0 as usize);
+                }
+                HOTKEY_MIC => {
+                    if let Some(muted) = audio::toggle_mic_mute() {
+                        st.show_hud(
+                            HudKind::Toast,
+                            Some(if muted { "Mic: Muted" } else { "Mic: Live" }.into()),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -2979,6 +3023,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_TRIM => {
                     let _ = KillTimer(hwnd, TIMER_TRIM);
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
+                TIMER_CAPS => {
+                    let caps = (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0;
+                    if caps != st.caps_on {
+                        st.caps_on = caps;
+                        st.show_hud(
+                            HudKind::Toast,
+                            Some(if caps { "Caps Lock: ON" } else { "Caps Lock: OFF" }.into()),
+                        );
+                    }
+                    static mut PRIV_TICK: u8 = 0;
+                    PRIV_TICK = PRIV_TICK.wrapping_add(1);
+                    if PRIV_TICK % 15 == 0 {
+                        let (mic, cam) = audio::get_privacy_state();
+                        if mic != st.mic_active || cam != st.cam_active {
+                            st.mic_active = mic;
+                            st.cam_active = cam;
+                            if st.mode == NotchMode::Collapsed {
+                                st.render();
+                            }
+                        }
+                    }
                 }
                 TIMER_LYRICS => {
                     let cur = st.active_lyric_index();
@@ -3084,6 +3150,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let st = app();
             let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
             st.handle_click(x, y, true);
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let st = app();
+            if st.mode == NotchMode::Collapsed {
+                if let Some(tx) = &st.media_tx {
+                    let _ = tx.send(MediaCmd::PlayPause);
+                }
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -3205,8 +3280,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEWHEEL => {
             let st = app();
-            if st.mode == NotchMode::Expanded && st.tab == Tab::Shelf {
-                let delta = ((wparam.0 >> 16) as i16) as i32;
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            if st.mode == NotchMode::Collapsed || (st.mode == NotchMode::Hud && st.hud_kind == HudKind::Volume) {
+                if delta != 0 {
+                    audio::step_volume(if delta > 0 { 4 } else { -4 });
+                }
+            } else if st.mode == NotchMode::Expanded && st.tab == Tab::Shelf {
                 let step_down = delta < 0;
                 if st.hover_x < 224 {
                     let max_off = st.shelf_files.len().saturating_sub(4);
@@ -3293,6 +3372,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                         st.clip_history.iter().take(15).cloned().collect();
                                     st.cfg.save();
                                 }
+                            }
+                        }
+                    } else if IsClipboardFormatAvailable(8).is_ok() {
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let base = std::env::var_os("LOCALAPPDATA")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        let img_path = base.join("Notchi").join("shelf").join(format!("clip_{}.png", ts));
+                        if ocr::save_clipboard_dib_png(&img_path) {
+                            st.shelf_files.insert(0, img_path);
+                            if st.shelf_files.len() > 16 {
+                                st.shelf_files.pop();
+                            }
+                            if st.cfg.remember_shelf {
+                                st.cfg.saved_shelf = st
+                                    .shelf_files
+                                    .iter()
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .collect();
+                                st.cfg.save();
                             }
                         }
                     }
@@ -3532,6 +3634,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 tray::ID_TRAY_OCR => ocr::start_snip(hwnd.0 as usize),
                 tray::ID_TRAY_PICK => ocr::start_eyedropper(hwnd.0 as usize),
+                tray::ID_TRAY_MIC => {
+                    if let Some(muted) = audio::toggle_mic_mute() {
+                        st.show_hud(
+                            HudKind::Toast,
+                            Some(if muted { "Mic: Muted" } else { "Mic: Live" }.into()),
+                        );
+                    }
+                }
+                tray::ID_TRAY_AUDIO_OUT => {
+                    if let Some(name) = audio::cycle_audio_output() {
+                        st.show_hud(HudKind::Toast, Some(format!("Audio: {}", name)));
+                    } else {
+                        st.show_hud(HudKind::Toast, Some("Only 1 audio output".into()));
+                    }
+                }
                 tray::ID_TRAY_DND => {
                     st.cfg.dnd_mode = !st.cfg.dnd_mode;
                     st.cfg.save();
@@ -3922,6 +4039,9 @@ fn main() {
             tray_icon,
             taskbar_created_msg,
             hidden_fs: false,
+            mic_active: false,
+            cam_active: false,
+            caps_on: (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0,
         });
         APP = Some(state);
 
@@ -3930,6 +4050,7 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(hwnd, TIMER_TRIM, 3000, None);
         let _ = SetTimer(hwnd, TIMER_MINUTE, 60_000, None);
+        let _ = SetTimer(hwnd, TIMER_CAPS, 200, None);
         if is_first_run {
             app().show_hud(
                 HudKind::Toast,

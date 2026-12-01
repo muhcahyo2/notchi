@@ -323,6 +323,110 @@ fn ocr_recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
     Ok(result.Text().map(|h| h.to_string()).unwrap_or_default())
 }
 
+pub fn save_clipboard_dib_png(out_path: &std::path::Path) -> bool {
+    const CF_DIB: u32 = 8;
+    unsafe {
+        let Ok(h) = windows::Win32::System::DataExchange::GetClipboardData(CF_DIB) else {
+            return false;
+        };
+        let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u8;
+        if ptr.is_null() {
+            return false;
+        }
+        let bih = &*(ptr as *const BITMAPINFOHEADER);
+        let w = bih.biWidth;
+        let h_raw = bih.biHeight;
+        let bpp = bih.biBitCount;
+        let comp = bih.biCompression;
+        if w <= 0 || h_raw == 0 || (bpp != 24 && bpp != 32) || (comp != 0 && comp != 3) {
+            let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+            return false;
+        }
+        let abs_h = h_raw.abs();
+        let top_down = h_raw < 0;
+        let header_sz = bih.biSize as usize
+            + if comp == 3 && bih.biSize == 40 { 12 } else { 0 };
+        let stride = (((w * bpp as i32) + 31) / 32) * 4;
+        let src = ptr.add(header_sz);
+
+        let mut bgra = vec![0u8; (w * abs_h * 4) as usize];
+        for row in 0..abs_h {
+            let src_row = if top_down { row } else { abs_h - 1 - row };
+            let s_off = (src_row * stride) as usize;
+            let d_off = (row * w * 4) as usize;
+            for col in 0..w as usize {
+                if bpp == 32 {
+                    let si = s_off + col * 4;
+                    let di = d_off + col * 4;
+                    bgra[di] = *src.add(si);
+                    bgra[di + 1] = *src.add(si + 1);
+                    bgra[di + 2] = *src.add(si + 2);
+                    bgra[di + 3] = 255;
+                } else {
+                    let si = s_off + col * 3;
+                    let di = d_off + col * 4;
+                    bgra[di] = *src.add(si);
+                    bgra[di + 1] = *src.add(si + 1);
+                    bgra[di + 2] = *src.add(si + 2);
+                    bgra[di + 3] = 255;
+                }
+            }
+        }
+        let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+
+        let Ok(stream) = windows::Storage::Streams::InMemoryRandomAccessStream::new() else {
+            return false;
+        };
+        let Ok(enc_id) = windows::Graphics::Imaging::BitmapEncoder::PngEncoderId() else {
+            return false;
+        };
+        let Ok(enc_op) = windows::Graphics::Imaging::BitmapEncoder::CreateAsync(enc_id, &stream) else {
+            return false;
+        };
+        let Ok(enc) = enc_op.get() else {
+            return false;
+        };
+        if enc
+            .SetPixelData(
+                BitmapPixelFormat::Bgra8,
+                windows::Graphics::Imaging::BitmapAlphaMode::Ignore,
+                w as u32,
+                abs_h as u32,
+                96.0,
+                96.0,
+                &bgra,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        if enc.FlushAsync().ok().and_then(|op| op.get().ok()).is_none() {
+            return false;
+        }
+        let Ok(sz) = stream.Size() else {
+            return false;
+        };
+        if sz == 0 || sz > 25 * 1024 * 1024 {
+            return false;
+        }
+        let _ = stream.Seek(0);
+        let Ok(reader) = windows::Storage::Streams::DataReader::CreateDataReader(&stream) else {
+            return false;
+        };
+        if reader.LoadAsync(sz as u32).ok().and_then(|op| op.get().ok()).is_none() {
+            return false;
+        }
+        let mut png_bytes = vec![0u8; sz as usize];
+        if reader.ReadBytes(&mut png_bytes).is_err() {
+            return false;
+        }
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(out_path, &png_bytes).is_ok()
+    }
+}
+
 pub fn copy_to_clipboard(text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
