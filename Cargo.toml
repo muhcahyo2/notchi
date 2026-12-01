@@ -1,6 +1,6 @@
 [package]
 name = "notchi"
-version = "0.7.20"
+version = "0.8.0"
 edition = "2021"
 repository = "https://github.com/muhcahyo2/notchi"
 
