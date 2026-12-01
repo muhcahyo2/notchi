@@ -58,7 +58,7 @@ fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
         "{{\"contents\":[{{\"parts\":[{{\"text\":\"{}\"}}]}}]}}",
         escape_json(prompt)
     );
-    let agent = to_wide("Notchi/0.7.20");
+    let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
     let host = to_wide("generativelanguage.googleapis.com");
     let verb = to_wide("POST");
     let path = to_wide(&format!(

@@ -293,7 +293,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 fn http_get_rates() -> Option<String> {
-    let agent = to_wide("Notchi/0.7.20");
+    let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
     let host = to_wide("open.er-api.com");
     let verb = to_wide("GET");
     let path = to_wide("/v6/latest/USD");

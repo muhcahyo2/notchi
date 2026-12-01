@@ -240,7 +240,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 fn http_get(host: &str, path: &str) -> Option<String> {
-    let agent = to_wide("Notchi/0.7.20");
+    let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
     let whost = to_wide(host);
     let wverb = to_wide("GET");
     let wpath = to_wide(path);

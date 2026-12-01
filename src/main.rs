@@ -12,6 +12,7 @@ mod media;
 mod ocr;
 mod settings;
 mod tray;
+mod updater;
 
 use canvas::{Canvas, Color};
 use config::Config;
@@ -25,7 +26,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
@@ -109,6 +110,7 @@ enum HudKind {
     WaterAlert,
     PomoAlert,
     PowerAlert,
+    UpdateReady,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -287,20 +289,67 @@ impl AppState {
         }
     }
 
-    fn sync_monitor_dpi(&mut self) {
-        let (hmon, _) = get_target_monitor(self.cfg.monitor_idx);
+    fn compute_window_pos(&self, w: i32, h: i32, s: f32) -> (i32, i32, i32, i32) {
+        let monitors = enumerate_monitors();
+        let (_, anchor_mon) = pick_target_monitor(&monitors, self.cfg.monitor_idx);
+        let pw = (w as f32 * s).round() as i32;
+        let ph = (h as f32 * s).round() as i32;
+        let base_x = anchor_mon.left + ((anchor_mon.right - anchor_mon.left) - pw) / 2;
+        let base_y = anchor_mon.top + (8.0 * s).round() as i32;
+        let rects: Vec<RECT> = monitors.iter().map(|(_, r)| *r).collect();
+        let (sx, sy) = clamp_to_monitors(
+            &rects,
+            base_x + self.cfg.pos_offset_x,
+            base_y + self.cfg.pos_offset_y,
+            pw,
+            ph,
+        );
+        (sx, sy, base_x, base_y)
+    }
+
+    fn finish_window_drag(&mut self) {
+        self.win_dragging = false;
+        self.win_drag_start = None;
         unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        }
+        let w = self.cur_w.round().max(100.0) as i32;
+        let h = self.cur_h.round().max(22.0) as i32;
+        let (sx, sy, base_x, base_y) = self.compute_window_pos(w, h, self.canvas.scale);
+        self.cfg.pos_offset_x = sx - base_x;
+        self.cfg.pos_offset_y = sy - base_y;
+        self.cfg.save();
+    }
+
+    fn sync_monitor_dpi(&mut self) {
+        let w = self.cur_w.round().max(100.0) as i32;
+        let h = self.cur_h.round().max(22.0) as i32;
+        let s = self.canvas.scale.max(0.01);
+        let (sx, sy, _, _) = self.compute_window_pos(w, h, s);
+        let pw = (w as f32 * s).round() as i32;
+        let ph = (h as f32 * s).round() as i32;
+        unsafe {
+            let hmon = MonitorFromPoint(
+                windows::Win32::Foundation::POINT {
+                    x: sx + pw / 2,
+                    y: sy + ph / 2,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
             let mut dx = 96u32;
             let mut dy = 96u32;
-            if let Some(hm) = hmon {
-                if GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx >= 96 {
-                    self.canvas.set_scale((dx as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
-                    return;
-                }
+            if !hmon.0.is_null()
+                && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok()
+                && dx >= 96
+            {
+                self.canvas
+                    .set_scale((dx as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
+                return;
             }
             let dpi = GetDpiForWindow(self.hwnd);
             if dpi >= 96 {
-                self.canvas.set_scale((dpi as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
+                self.canvas
+                    .set_scale((dpi as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
             }
         }
     }
@@ -332,7 +381,7 @@ impl AppState {
         let (tw, th) = match mode {
             NotchMode::Collapsed => self.collapsed_size(),
             NotchMode::Hud => match self.hud_kind {
-                HudKind::WaterAlert => (320.0, 50.0),
+                HudKind::WaterAlert | HudKind::UpdateReady => (320.0, 50.0),
                 HudKind::PomoAlert => (300.0, 50.0),
                 HudKind::PowerAlert => (230.0, 38.0),
                 _ => (240.0, 38.0),
@@ -424,6 +473,7 @@ impl AppState {
         self.set_mode(NotchMode::Hud);
         let timeout = match kind {
             HudKind::WaterAlert | HudKind::PomoAlert => 15000,
+            HudKind::UpdateReady => 20000,
             _ => 1800,
         };
         unsafe {
@@ -538,16 +588,7 @@ impl AppState {
             NotchMode::Expanded => self.draw_expanded(w, h),
         }
 
-        let (_, mon) = get_target_monitor(self.cfg.monitor_idx);
-        let s = self.canvas.scale;
-        let pw = (w as f32 * s).round() as i32;
-        let ph = (h as f32 * s).round() as i32;
-        let base_x = mon.left + ((mon.right - mon.left) - pw) / 2;
-        let base_y = mon.top + (8.0 * s).round() as i32;
-        let max_x = (mon.right - pw).max(mon.left);
-        let max_y = (mon.bottom - ph).max(mon.top);
-        let sx = (base_x + self.cfg.pos_offset_x).clamp(mon.left, max_x);
-        let sy = (base_y + self.cfg.pos_offset_y).clamp(mon.top, max_y);
+        let (sx, sy, _, _) = self.compute_window_pos(w, h, self.canvas.scale);
         self.canvas.present(self.hwnd, sx, sy);
         unsafe {
             ensure_topmost(self.hwnd);
@@ -862,6 +903,57 @@ impl AppState {
                 let msg = self.toast_text.clone();
                 self.canvas
                     .draw_text(&msg, 40, 0, w - 50, h, Color::rgb(241, 245, 249), 2, false);
+            }
+            HudKind::UpdateReady => {
+                self.canvas
+                    .draw_icon_sparkle(18.0, h as f32 * 0.5, 13.0, Color::rgb(52, 211, 153));
+                let msg = self.toast_text.clone();
+                self.canvas
+                    .draw_text(&msg, 34, 8, 134, 18, Color::rgb(241, 245, 249), 2, false);
+                self.canvas.draw_text(
+                    "Ready on restart",
+                    34,
+                    25,
+                    134,
+                    16,
+                    Color::rgb(148, 163, 184),
+                    0,
+                    false,
+                );
+                self.canvas.fill_rounded_rect(
+                    174.0,
+                    11.0,
+                    64.0,
+                    28.0,
+                    9.0,
+                    Color::rgba(52, 211, 153, if self.is_hover(174, 11, 64, 28) { 80 } else { 55 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Restart",
+                    174,
+                    11,
+                    64,
+                    28,
+                    Color::rgb(167, 243, 208),
+                    0,
+                );
+                self.canvas.fill_rounded_rect(
+                    244.0,
+                    11.0,
+                    62.0,
+                    28.0,
+                    9.0,
+                    Color::rgba(255, 255, 255, if self.is_hover(244, 11, 62, 28) { 35 } else { 22 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Later",
+                    244,
+                    11,
+                    62,
+                    28,
+                    Color::rgb(203, 213, 225),
+                    0,
+                );
             }
         }
     }
@@ -1970,6 +2062,17 @@ impl AppState {
                     }
                     return;
                 }
+                HudKind::UpdateReady => {
+                    if (174..=238).contains(&x) && (11..=39).contains(&y) {
+                        updater::apply_staged_update(true);
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.hwnd);
+                        }
+                    } else {
+                        self.set_mode(NotchMode::Collapsed);
+                    }
+                    return;
+                }
                 _ => {
                     if !right {
                         self.set_mode(NotchMode::Expanded);
@@ -2481,48 +2584,113 @@ impl AppState {
     }
 }
 
-fn get_target_monitor(idx: u8) -> (Option<HMONITOR>, RECT) {
+fn enumerate_monitors() -> Vec<(Option<HMONITOR>, RECT)> {
     unsafe extern "system" fn cb(
         hmon: HMONITOR,
         _hdc: HDC,
         _rc: *mut RECT,
         data: LPARAM,
     ) -> BOOL {
-        let vec = &mut *(data.0 as *mut Vec<(HMONITOR, RECT)>);
+        let vec = &mut *(data.0 as *mut Vec<(Option<HMONITOR>, RECT)>);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            vec.push((hmon, mi.rcMonitor));
+            vec.push((Some(hmon), mi.rcMonitor));
         }
         BOOL(1)
     }
-    let mut list: Vec<(HMONITOR, RECT)> = Vec::new();
+    let mut list: Vec<(Option<HMONITOR>, RECT)> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
             None,
             Some(cb),
-            LPARAM(&mut list as *mut Vec<(HMONITOR, RECT)> as isize),
+            LPARAM(&mut list as *mut Vec<(Option<HMONITOR>, RECT)> as isize),
         );
     }
-    if let Some((hm, r)) = list.get(idx as usize) {
-        (Some(*hm), *r)
-    } else if let Some((hm, r)) = list.first() {
-        (Some(*hm), *r)
-    } else {
+    if list.is_empty() {
         let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        (
+        list.push((
             None,
             RECT {
                 left: 0,
                 top: 0,
-                right: sw,
+                right: sw.max(800),
                 bottom: 1080,
             },
-        )
+        ));
     }
+    list
+}
+
+fn pick_target_monitor(list: &[(Option<HMONITOR>, RECT)], idx: u8) -> (Option<HMONITOR>, RECT) {
+    list.get(idx as usize)
+        .copied()
+        .unwrap_or_else(|| list[0])
+}
+
+fn merge_span_at(spans: &mut Vec<(i32, i32)>, point: i32, fallback: (i32, i32)) -> (i32, i32) {
+    if spans.is_empty() {
+        return fallback;
+    }
+    spans.sort_unstable_by_key(|&(a, b)| (a, b));
+    let mut cur = spans[0];
+    for &(a, b) in &spans[1..] {
+        if a <= cur.1 {
+            cur.1 = cur.1.max(b);
+        } else {
+            if point >= cur.0 && point < cur.1 {
+                return cur;
+            }
+            cur = (a, b);
+        }
+    }
+    if point >= cur.0 && point < cur.1 {
+        cur
+    } else {
+        fallback
+    }
+}
+
+/// Clamps `(raw_x, raw_y)` to the active monitor layout while allowing straddling across adjacent monitors.
+fn clamp_to_monitors(monitors: &[RECT], raw_x: i32, raw_y: i32, pw: i32, ph: i32) -> (i32, i32) {
+    if monitors.is_empty() {
+        return (raw_x, raw_y);
+    }
+    let cx = raw_x + pw / 2;
+    let cy = raw_y + ph / 2;
+    let near = *monitors
+        .iter()
+        .min_by_key(|m| {
+            let dx = (cx - cx.clamp(m.left, (m.right - 1).max(m.left))) as i64;
+            let dy = (cy - cy.clamp(m.top, (m.bottom - 1).max(m.top))) as i64;
+            dx * dx + dy * dy
+        })
+        .unwrap();
+
+    let near_cx = cx.clamp(near.left, (near.right - 1).max(near.left));
+    let near_cy = cy.clamp(near.top, (near.bottom - 1).max(near.top));
+
+    let mut h_spans: Vec<(i32, i32)> = monitors
+        .iter()
+        .filter(|m| m.top <= near_cy && near_cy < m.bottom)
+        .map(|m| (m.left, m.right))
+        .collect();
+    let (min_x, max_right) = merge_span_at(&mut h_spans, near_cx, (near.left, near.right));
+    let sx = raw_x.clamp(min_x, (max_right - pw).max(min_x));
+
+    let sx_mid = sx + pw / 2;
+    let mut v_spans: Vec<(i32, i32)> = monitors
+        .iter()
+        .filter(|m| m.left <= sx_mid && sx_mid < m.right)
+        .map(|m| (m.top, m.bottom))
+        .collect();
+    let (min_y, max_bottom) = merge_span_at(&mut v_spans, near_cy, (near.top, near.bottom));
+    let sy = raw_y.clamp(min_y, (max_bottom - ph).max(min_y));
+
+    (sx, sy)
 }
 
 fn open_shell(target: &str) {
@@ -2713,6 +2881,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = UnregisterHotKey(hwnd, HOTKEY_ASK);
             let _ = UnregisterHotKey(hwnd, HOTKEY_OCR);
             tray::remove_tray(hwnd, st.tray_icon);
+            updater::apply_staged_update(false);
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -2896,12 +3065,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return LRESULT(0);
             }
             if st.win_dragging {
-                st.win_dragging = false;
-                st.win_drag_start = None;
-                unsafe {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                }
-                st.cfg.save();
+                st.finish_window_drag();
                 return LRESULT(0);
             }
             if st.win_drag_start.take().is_some() {
@@ -2964,13 +3128,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if let Some((sx0, sy0, ox0, oy0)) = st.win_drag_start {
                 if (wparam.0 & 0x0001) == 0 {
                     if st.win_dragging {
-                        st.win_dragging = false;
-                        unsafe {
-                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                        }
-                        st.cfg.save();
+                        st.finish_window_drag();
+                    } else {
+                        st.win_drag_start = None;
                     }
-                    st.win_drag_start = None;
                 } else {
                     let mut pt = windows::Win32::Foundation::POINT::default();
                     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
@@ -3509,6 +3670,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        updater::WM_APP_UPDATE_READY => {
+            if let Some(info) = updater::get_pending() {
+                let st = app();
+                if st.mode != NotchMode::Expanded {
+                    st.show_hud(
+                        HudKind::UpdateReady,
+                        Some(format!("Update v{}", info.version)),
+                    );
+                }
+            }
+            LRESULT(0)
+        }
         settings::WM_APP_SETTINGS_CHANGED => {
             if let Some(new_cfg) = settings::take_updated_config() {
                 let st = app();
@@ -3683,6 +3856,7 @@ fn main() {
 
         let media_tx = media::start(hwnd.0 as usize);
         audio::start(hwnd.0 as usize);
+        updater::start_check(hwnd.0 as usize);
 
         let state = Box::new(AppState {
             hwnd,
@@ -3759,7 +3933,7 @@ fn main() {
         if is_first_run {
             app().show_hud(
                 HudKind::Toast,
-                Some("Notchi 0.7.20 • Click or Ctrl+Alt+Space".into()),
+                Some(concat!("Notchi ", env!("CARGO_PKG_VERSION"), " • Click or Ctrl+Alt+Space").into()),
             );
         }
 
@@ -3800,5 +3974,21 @@ mod tests {
         assert_eq!(lparam_to_logical(pack(200, 100), 1.0), (200, 100));
         assert_eq!(lparam_to_logical(pack(300, 150), 1.5), (200, 100));
         assert_eq!(lparam_to_logical(pack(-15, -30), 0.75), (-20, -40));
+    }
+
+    #[test]
+    fn clamp_to_monitors_allows_straddling_and_recovers_disconnected() {
+        let m1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let m2 = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let m2_offset = RECT { left: 1920, top: 200, right: 3840, bottom: 1280 };
+
+        // Straddles seam between m1 and m2
+        assert_eq!(clamp_to_monitors(&[m1, m2], 1850, 8, 220, 32), (1850, 8));
+        // Outer right edge clamps to m2
+        assert_eq!(clamp_to_monitors(&[m1, m2], 3900, 8, 220, 32), (3620, 8));
+        // Staggered m2: y=10 is above m2, so notch cannot slide into dead space above m2
+        assert_eq!(clamp_to_monitors(&[m1, m2_offset], 1850, 10, 220, 32), (1700, 10));
+        // Disconnected m2: stored position at x=2500 snaps cleanly back to m1
+        assert_eq!(clamp_to_monitors(&[m1], 2500, 8, 220, 32), (1700, 8));
     }
 }

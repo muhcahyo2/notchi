@@ -132,12 +132,19 @@ fn main() {
     let rc_path = out_dir.join("notchi.rc");
     let res_path = out_dir.join("notchi.res");
 
+    let ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let ver_major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_string());
+    let ver_minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "0".to_string());
+    let ver_patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".to_string());
+    let ver_comma = format!("{},{},{},0", ver_major, ver_minor, ver_patch);
+    let ver_dot = format!("{}.0", ver);
+
     write_ico(&ico_path);
     let rc_content = format!(
         "1 ICON \"{}\"\n\
          1 VERSIONINFO\n\
-         FILEVERSION 0,7,20,0\n\
-         PRODUCTVERSION 0,7,20,0\n\
+         FILEVERSION {ver_comma}\n\
+         PRODUCTVERSION {ver_comma}\n\
          BEGIN\n\
            BLOCK \"StringFileInfo\"\n\
            BEGIN\n\
@@ -145,11 +152,11 @@ fn main() {
              BEGIN\n\
                VALUE \"CompanyName\", \"Notchi\"\n\
                VALUE \"FileDescription\", \"Notchi Living Notch\"\n\
-               VALUE \"FileVersion\", \"0.7.20.0\"\n\
+               VALUE \"FileVersion\", \"{ver_dot}\"\n\
                VALUE \"InternalName\", \"notchi.exe\"\n\
                VALUE \"OriginalFilename\", \"notchi.exe\"\n\
                VALUE \"ProductName\", \"Notchi\"\n\
-               VALUE \"ProductVersion\", \"0.7.20.0\"\n\
+               VALUE \"ProductVersion\", \"{ver_dot}\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\

@@ -305,7 +305,7 @@ impl SettingsState {
         }
 
         self.canvas.draw_text(
-            "Notchi 0.7.20",
+            concat!("Notchi ", env!("CARGO_PKG_VERSION")),
             24,
             logical_h - 34,
             110,
@@ -583,7 +583,7 @@ impl SettingsState {
                     Color::rgba(255, 255, 255, 10),
                 );
                 self.canvas.draw_text(
-                    "Notchi 0.7.20 — Living Notch for Windows",
+                    concat!("Notchi ", env!("CARGO_PKG_VERSION"), " — Living Notch for Windows"),
                     178,
                     28,
                     336,
@@ -649,7 +649,25 @@ impl SettingsState {
                     0,
                 );
 
-                if !self.status_note.is_empty() {
+                if let Some(info) = crate::updater::get_pending() {
+                    self.canvas.fill_rounded_rect(
+                        162.0,
+                        340.0,
+                        368.0,
+                        32.0,
+                        8.0,
+                        Color::rgba(52, 211, 153, if self.is_hover(162, 340, 368, 32) { 68 } else { 46 }),
+                    );
+                    self.canvas.draw_text_centered(
+                        &format!("Restart to Update -> v{}", info.version),
+                        162,
+                        340,
+                        368,
+                        32,
+                        Color::rgb(167, 243, 208),
+                        0,
+                    );
+                } else if !self.status_note.is_empty() {
                     self.canvas.draw_text(
                         &self.status_note.clone(),
                         166,
@@ -722,6 +740,8 @@ impl SettingsState {
                 } else if (240..=288).contains(&y) {
                     let count = count_monitors().max(1);
                     self.cfg.monitor_idx = (self.cfg.monitor_idx + 1) % count;
+                    self.cfg.pos_offset_x = 0;
+                    self.cfg.pos_offset_y = 0;
                     self.notify_parent(hwnd);
                 } else if (296..=344).contains(&y) {
                     self.cfg.lang = i18n::cycle_lang(&self.cfg.lang);
@@ -934,6 +954,14 @@ impl SettingsState {
                         shell_open(&dir.to_string_lossy());
                         unsafe {
                             let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                } else if (340..=372).contains(&y) && (162..=530).contains(&x) {
+                    if crate::updater::apply_staged_update(true) {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                                HWND(self.parent_hwnd as *mut _),
+                            );
                         }
                     }
                 }
