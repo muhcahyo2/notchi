@@ -2682,6 +2682,13 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
+fn lparam_to_logical(lparam: LPARAM, scale: f32) -> (i32, i32) {
+    let s = scale.max(0.01);
+    let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+    let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+    (x, y)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if unsafe { (*std::ptr::addr_of!(APP)).is_some() }
         && msg == app().taskbar_created_msg
@@ -2860,9 +2867,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             let st = app();
-            let s = st.canvas.scale.max(1.0);
-            let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
-            let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+            let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
             let mut pt = windows::Win32::Foundation::POINT::default();
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
             let cw = st.cur_w.round() as i32;
@@ -2900,9 +2905,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return LRESULT(0);
             }
             if st.win_drag_start.take().is_some() {
-                let s = st.canvas.scale.max(1.0);
-                let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
-                let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+                let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
                 st.handle_click(x, y, false);
             }
             if let Some((f_idx, _, _)) = st.drag_pending.take() {
@@ -2915,9 +2918,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONUP => {
             let st = app();
-            let s = st.canvas.scale.max(1.0);
-            let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
-            let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+            let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
             st.handle_click(x, y, true);
             LRESULT(0)
         }
@@ -2933,9 +2934,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 let _ = TrackMouseEvent(&mut tme);
             }
-            let s = st.canvas.scale.max(1.0);
-            let x = (((lparam.0 & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
-            let y = ((((lparam.0 >> 16) & 0xFFFF) as i16 as i32) as f32 / s).round() as i32;
+            let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
             st.hover_x = x;
             st.hover_y = y;
 
@@ -3784,5 +3783,22 @@ fn main() {
             let _ = UnhookWinEvent(hook);
         }
         OleUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lparam_to_logical_handles_downscale_and_upscale() {
+        let pack = |x: i16, y: i16| -> LPARAM {
+            LPARAM((((y as u16 as usize) << 16) | (x as u16 as usize)) as isize)
+        };
+
+        assert_eq!(lparam_to_logical(pack(150, 75), 0.75), (200, 100));
+        assert_eq!(lparam_to_logical(pack(200, 100), 1.0), (200, 100));
+        assert_eq!(lparam_to_logical(pack(300, 150), 1.5), (200, 100));
+        assert_eq!(lparam_to_logical(pack(-15, -30), 0.75), (-20, -40));
     }
 }

@@ -1012,7 +1012,7 @@ unsafe extern "system" fn settings_wndproc(
             let pw = (rc.right - rc.left).max(1);
             let ph = (rc.bottom - rc.top).max(1);
             if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
-                let s = st.canvas.scale.max(1.0);
+                let s = st.canvas.scale.max(0.01);
                 let lw = (pw as f32 / s).round() as i32;
                 let lh = (ph as f32 / s).round() as i32;
                 st.render(lw, lh);
@@ -1035,7 +1035,7 @@ unsafe extern "system" fn settings_wndproc(
                     };
                     let _ = TrackMouseEvent(&mut tme);
                 }
-                let s = st.canvas.scale.max(1.0);
+                let s = st.canvas.scale.max(0.01);
                 st.hover_x = (px as f32 / s).round() as i32;
                 st.hover_y = (py as f32 / s).round() as i32;
                 let over_btn = st.hover_x < 152 || st.hover_y >= 16;
@@ -1060,7 +1060,7 @@ unsafe extern "system" fn settings_wndproc(
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
-                let s = st.canvas.scale.max(1.0);
+                let s = st.canvas.scale.max(0.01);
                 let lx = (px as f32 / s).round() as i32;
                 let ly = (py as f32 / s).round() as i32;
                 st.handle_click(hwnd, lx, ly);
