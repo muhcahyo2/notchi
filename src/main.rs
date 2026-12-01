@@ -3383,20 +3383,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             .map(PathBuf::from)
                             .unwrap_or_else(|| PathBuf::from("."));
                         let img_path = base.join("Notchi").join("shelf").join(format!("clip_{}.png", ts));
-                        if ocr::save_clipboard_dib_png(&img_path) {
-                            st.shelf_files.insert(0, img_path);
-                            if st.shelf_files.len() > 16 {
-                                st.shelf_files.pop();
-                            }
-                            if st.cfg.remember_shelf {
-                                st.cfg.saved_shelf = st
-                                    .shelf_files
-                                    .iter()
-                                    .map(|p| p.to_string_lossy().to_string())
-                                    .collect();
-                                st.cfg.save();
-                            }
-                        }
+                        let _ = ocr::spawn_clipboard_dib_to_png(hwnd.0 as usize, img_path);
                     }
                 }
                 let _ = CloseClipboard();
@@ -3768,6 +3755,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         ocr::WM_APP_TOAST => {
             if let Some(msg) = ocr::take_toast() {
                 app().show_hud(HudKind::Toast, Some(msg));
+            }
+            LRESULT(0)
+        }
+        ocr::WM_APP_SHELF_IMAGE => {
+            if let Some(img_path) = ocr::take_shelf_image() {
+                let st = app();
+                st.shelf_files.insert(0, img_path);
+                if st.shelf_files.len() > 16 {
+                    st.shelf_files.pop();
+                }
+                if st.cfg.remember_shelf {
+                    st.cfg.saved_shelf = st
+                        .shelf_files
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    st.cfg.save();
+                }
+                if st.mode == NotchMode::Expanded && st.tab == Tab::Shelf {
+                    st.render();
+                }
             }
             LRESULT(0)
         }

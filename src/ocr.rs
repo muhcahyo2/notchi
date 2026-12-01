@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const WM_APP_TOAST: u32 = 0x8003;
+pub const WM_APP_SHELF_IMAGE: u32 = 0x800B;
 const CF_UNICODETEXT: u32 = 13;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,7 @@ enum SnipMode {
 }
 
 static TOAST_MSG: Mutex<Option<String>> = Mutex::new(None);
+static SHELF_IMG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static mut SNIP_HWND: HWND = HWND(std::ptr::null_mut());
 static mut PARENT_HWND: usize = 0;
 static mut SNIP_MODE: SnipMode = SnipMode::Ocr;
@@ -323,9 +325,14 @@ fn ocr_recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
     Ok(result.Text().map(|h| h.to_string()).unwrap_or_default())
 }
 
-pub fn save_clipboard_dib_png(out_path: &std::path::Path) -> bool {
+pub fn take_shelf_image() -> Option<std::path::PathBuf> {
+    SHELF_IMG_PATH.lock().ok().and_then(|mut g| g.take())
+}
+
+/// Copies raw CF_DIB bytes from the already-opened clipboard and encodes them to PNG on a background thread.
+pub fn spawn_clipboard_dib_to_png(hwnd_raw: usize, out_path: std::path::PathBuf) -> bool {
     const CF_DIB: u32 = 8;
-    unsafe {
+    let dib_bytes = unsafe {
         let Ok(h) = windows::Win32::System::DataExchange::GetClipboardData(CF_DIB) else {
             return false;
         };
@@ -333,13 +340,51 @@ pub fn save_clipboard_dib_png(out_path: &std::path::Path) -> bool {
         if ptr.is_null() {
             return false;
         }
+        let sz = windows::Win32::System::Memory::GlobalSize(windows::Win32::Foundation::HGLOBAL(h.0));
+        if sz < std::mem::size_of::<BITMAPINFOHEADER>() || sz > 64 * 1024 * 1024 {
+            let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+            return false;
+        }
+        let slice = std::slice::from_raw_parts(ptr, sz);
+        let copy = slice.to_vec();
+        let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
+        copy
+    };
+
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
+        if encode_dib_bytes_to_png(&dib_bytes, &out_path) {
+            if let Ok(mut g) = SHELF_IMG_PATH.lock() {
+                *g = Some(out_path);
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_SHELF_IMAGE, None, None);
+            }
+        }
+        unsafe {
+            windows::Win32::System::Com::CoUninitialize();
+        }
+    });
+    true
+}
+
+fn encode_dib_bytes_to_png(dib: &[u8], out_path: &std::path::Path) -> bool {
+    if dib.len() < std::mem::size_of::<BITMAPINFOHEADER>() {
+        return false;
+    }
+    unsafe {
+        let ptr = dib.as_ptr();
         let bih = &*(ptr as *const BITMAPINFOHEADER);
         let w = bih.biWidth;
         let h_raw = bih.biHeight;
         let bpp = bih.biBitCount;
         let comp = bih.biCompression;
         if w <= 0 || h_raw == 0 || (bpp != 24 && bpp != 32) || (comp != 0 && comp != 3) {
-            let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
             return false;
         }
         let abs_h = h_raw.abs();
@@ -347,6 +392,10 @@ pub fn save_clipboard_dib_png(out_path: &std::path::Path) -> bool {
         let header_sz = bih.biSize as usize
             + if comp == 3 && bih.biSize == 40 { 12 } else { 0 };
         let stride = (((w * bpp as i32) + 31) / 32) * 4;
+        let needed = header_sz + (stride * abs_h) as usize;
+        if dib.len() < needed {
+            return false;
+        }
         let src = ptr.add(header_sz);
 
         let mut bgra = vec![0u8; (w * abs_h * 4) as usize];
@@ -355,24 +404,15 @@ pub fn save_clipboard_dib_png(out_path: &std::path::Path) -> bool {
             let s_off = (src_row * stride) as usize;
             let d_off = (row * w * 4) as usize;
             for col in 0..w as usize {
-                if bpp == 32 {
-                    let si = s_off + col * 4;
-                    let di = d_off + col * 4;
-                    bgra[di] = *src.add(si);
-                    bgra[di + 1] = *src.add(si + 1);
-                    bgra[di + 2] = *src.add(si + 2);
-                    bgra[di + 3] = 255;
-                } else {
-                    let si = s_off + col * 3;
-                    let di = d_off + col * 4;
-                    bgra[di] = *src.add(si);
-                    bgra[di + 1] = *src.add(si + 1);
-                    bgra[di + 2] = *src.add(si + 2);
-                    bgra[di + 3] = 255;
-                }
+                let bpp_bytes = if bpp == 32 { 4 } else { 3 };
+                let si = s_off + col * bpp_bytes;
+                let di = d_off + col * 4;
+                bgra[di] = *src.add(si);
+                bgra[di + 1] = *src.add(si + 1);
+                bgra[di + 2] = *src.add(si + 2);
+                bgra[di + 3] = 255;
             }
         }
-        let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
 
         let Ok(stream) = windows::Storage::Streams::InMemoryRandomAccessStream::new() else {
             return false;
