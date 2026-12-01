@@ -56,7 +56,8 @@ Ketik langsung pada tab **Ask** lalu tekan `Enter` (klik kartu jawaban untuk men
 - **Color Picker (`#HEX`):** Ambil warna piksel di mana saja pada layar dan salin kode `#HEX` ke clipboard.
 
 ### 7. Kustomisasi, System Tray & Multi-Bahasa
-- Mendukung mode *Minimal Pill*, *Hover to Peek*, sembunyi otomatis saat aplikasi/game *fullscreen*, pengaturan transparansi (`40%`–`100%`), ukuran font, skala jendela (`75%`–`150%`), posisi drag bebas, pemilihan monitor, dan *Autostart with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- Mendukung mode *Minimal Pill*, *Hover to Peek*, sembunyi otomatis saat aplikasi/game *fullscreen*, pengaturan transparansi (`40%`–`100%`), ukuran font, skala jendela (`75%`–`150%`), drag bebas lintas monitor (dengan penyesuaian DPI otomatis), pemilihan monitor di Settings, dan *Autostart with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- **Auto-Update Otomatis (`src/updater.rs`):** Memeriksa rilis terbaru di `https://github.com/muhcahyo2/notchi/releases`, memverifikasi SHA-256 (`checksums.sha256`), lalu menampilkan tombol **Restart** pada HUD (atau otomatis diterapkan saat aplikasi ditutup).
 - Bahasa bawaan: **English (`en`)**, **Indonesia (`id`)**, dan **Español (`es`)** dari folder `langs/`. Anda juga dapat menambahkan terjemahan baru dengan menaruh file `<code>.ini` di folder `langs/` di sebelah aplikasi (atau merujuk template `langs/en.ini`).
 
 ---
@@ -91,6 +92,16 @@ cargo test
 
 Hasil build rilis tersedia di `target\release\notchi.exe`.
 
+### Rilis Otomatis (GitHub Releases)
+Versi aplikasi dikelola terpusat di `Cargo.toml`:
+1. Ubah `version` di `Cargo.toml` (mis. `0.7.21`).
+2. Commit perubahan, lalu buat dan push tag:
+   ```powershell
+   git tag v0.7.21
+   git push origin main --tags
+   ```
+3. GitHub Actions (`.github/workflows/release.yml`) akan otomatis menjalankan `cargo test`, `cargo build --release`, dan mem-publish `notchi.exe`, paket `.zip` portable, serta `checksums.sha256` ke GitHub Releases.
+
 ---
 
 ## Konfigurasi & Penyimpanan Data
@@ -106,8 +117,10 @@ Semua preferensi, API key Gemini, daftar To-Do, catatan, progres harian Pomodoro
 ## Struktur Proyek
 
 ```text
-nusa-lite/
-├── Cargo.toml        # Konfigurasi crate `notchi` & fitur Win32/WinRT
+notchi/
+├── .github/workflows/
+│   └── release.yml   # CI/CD otomatis build & publish GitHub Releases pada tag v*
+├── Cargo.toml        # Konfigurasi crate `notchi`, versi tunggal & fitur Win32/WinRT
 ├── build.rs          # Generator ikon/resource Windows & embed bahasa bawaan
 ├── langs/            # File terjemahan bawaan (en.ini, id.ini, es.ini)
 └── src/
@@ -117,6 +130,7 @@ nusa-lite/
     ├── settings.rs   # Jendela Settings & halaman panduan
     ├── tray.rs       # System tray icon & menu konteks
     ├── i18n.rs       # Loader bahasa bawaan & folder langs/*.ini
+    ├── updater.rs    # Auto-updater GitHub Releases + verifikasi SHA-256
     ├── media.rs      # Kontrol media & thumbnail album via WinRT SMTC
     ├── lyrics.rs     # Fetch & sinkronisasi lirik LRC dari lrclib.net
     ├── audio.rs      # Pemantau volume sistem (IAudioEndpointVolumeCallback)

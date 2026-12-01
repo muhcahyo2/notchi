@@ -56,7 +56,8 @@ Type directly in the **Ask** tab and press `Enter` (click the answer card to cop
 - **Color Picker (`#HEX`):** Pick any pixel color on screen and copy its `#HEX` value to the clipboard.
 
 ### 7. Customization, System Tray & Multi-Language
-- Supports *Minimal Pill* mode, *Hover to Peek*, auto-hide during fullscreen apps/games, opacity (`40%`–`100%`), font size, window scale (`75%`–`150%`), free drag positioning, monitor selection, and *Start with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- Supports *Minimal Pill* mode, *Hover to Peek*, auto-hide during fullscreen apps/games, opacity (`40%`–`100%`), font size, window scale (`75%`–`150%`), free cross-monitor drag positioning (with automatic per-monitor DPI scaling), monitor selection in Settings, and *Start with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- **Auto-Updater (`src/updater.rs`):** Checks for new releases at `https://github.com/muhcahyo2/notchi/releases`, verifies SHA-256 (`checksums.sha256`), and prompts **Restart** on the HUD (or applies automatically when exiting).
 - Built-in languages: **English (`en`)**, **Indonesia (`id`)**, and **Español (`es`)** from `langs/`. You can also add custom translations by placing a `<code>.ini` file in the `langs/` folder next to the app (using `langs/en.ini` as a template).
 
 ---
@@ -91,6 +92,16 @@ cargo test
 
 The release executable is output to `target\release\notchi.exe`.
 
+### Automated Releases (GitHub Releases)
+The application version is managed from a single source in `Cargo.toml`:
+1. Update `version` in `Cargo.toml` (e.g., `0.7.21`).
+2. Commit your changes, then create and push a tag:
+   ```powershell
+   git tag v0.7.21
+   git push origin main --tags
+   ```
+3. GitHub Actions (`.github/workflows/release.yml`) automatically runs `cargo test`, `cargo build --release`, and publishes `notchi.exe`, a portable `.zip` bundle, and `checksums.sha256` to GitHub Releases.
+
 ---
 
 ## Configuration & Data Storage
@@ -106,8 +117,10 @@ All preferences, Gemini API key, To-Do list, notes, daily Pomodoro & hydration p
 ## Project Structure
 
 ```text
-nusa-lite/
-├── Cargo.toml        # `notchi` crate manifest & Win32/WinRT feature flags
+notchi/
+├── .github/workflows/
+│   └── release.yml   # Automated CI/CD build & GitHub Releases on tag v*
+├── Cargo.toml        # `notchi` crate manifest, single version & Win32/WinRT features
 ├── build.rs          # Windows icon/resource generator & built-in lang embedding
 ├── langs/            # Built-in translation files (en.ini, id.ini, es.ini)
 └── src/
@@ -117,6 +130,7 @@ nusa-lite/
     ├── settings.rs   # Settings window & guide page
     ├── tray.rs       # System tray icon & context menu
     ├── i18n.rs       # Built-in & langs/*.ini localization loader
+    ├── updater.rs    # GitHub Releases auto-updater + SHA-256 verification
     ├── media.rs      # Media controls & album thumbnail via WinRT SMTC
     ├── lyrics.rs     # LRC lyrics fetch & sync from lrclib.net
     ├── audio.rs      # System volume monitor (IAudioEndpointVolumeCallback)
