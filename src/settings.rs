@@ -1278,3 +1278,27 @@ unsafe extern "system" fn settings_wndproc(
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
+
+#[cfg(test)]
+pub fn render_snapshot_bgra(scale: f32) -> (i32, i32, Vec<u8>) {
+    let mut cfg = Config::default();
+    cfg.lang = "en".to_string();
+    let w = (560.0 * scale).round() as i32;
+    let h = (456.0 * scale).round() as i32;
+    let mut canvas = Canvas::new(w, h);
+    canvas.set_scale(scale);
+    let mut st = SettingsState {
+        parent_hwnd: 0,
+        canvas,
+        cfg,
+        cat: Category::General,
+        water_reset_confirm: false,
+        hover_x: -1,
+        hover_y: -1,
+        scroll_y: 0,
+        tracking_leave: false,
+        status_note: String::new(),
+    };
+    st.render(560, 456);
+    st.canvas.snapshot_bgra()
+}

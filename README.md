@@ -21,15 +21,9 @@ English | [Bahasa Indonesia](README.id.md)
 
 ## Showcase
 
-<!--
-  TODO: Drop a 20-30s 60fps demo GIF/MP4 here (e.g. `assets/demo.gif` or drag-and-drop an MP4 on GitHub)
-  Recommended sequence:
-  1. Spotify playing + synced lyrics scrolling in the notch
-  2. Dragging a file onto the notch Shelf & dragging it out
-  3. Quick Screen OCR / Screenshot Snip + Volume HUD
-  4. Task Manager showing ~566 KB binary & single-digit MB RAM
--->
-> **Demo Preview Coming Soon:** Record a 20–30s clip of Notchi in action (Media + Lyrics, File Shelf drag-and-drop, OCR Snip, and Task Manager RAM usage) and embed it here!
+<div align="center">
+  <img src="web/public/images/notchi-media.png" alt="Notchi v1.0.0 Media & Synced Lyrics" width="680" />
+</div>
 
 ---
 

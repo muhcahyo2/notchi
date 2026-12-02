@@ -2,3 +2,7 @@ target/
 dist/
 *.pdb
 *.exe
+web/node_modules/
+web/build/
+web/.cache/
+docs/

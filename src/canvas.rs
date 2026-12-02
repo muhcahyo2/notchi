@@ -127,6 +127,16 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    #[cfg(test)]
+    pub fn snapshot_bgra(&self) -> (i32, i32, Vec<u8>) {
+        let len = (self.main.w * self.main.h * 4).max(0) as usize;
+        if self.main.bits.is_null() || len == 0 {
+            return (0, 0, Vec::new());
+        }
+        let slice = unsafe { std::slice::from_raw_parts(self.main.bits, len) };
+        (self.main.w, self.main.h, slice.to_vec())
+    }
+
     pub fn new(w: i32, h: i32) -> Self {
         Self {
             main: DibSurface::new(w, h),
@@ -937,4 +947,68 @@ fn make_font(height: i32, bold: bool) -> HFONT {
             PCWSTR(face.as_ptr()),
         )
     }
+}
+
+#[cfg(test)]
+pub fn save_bgra_png(path: &std::path::Path, w: i32, h: i32, bgra: &[u8]) -> bool {
+    use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat};
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    if w <= 0 || h <= 0 || bgra.len() < (w * h * 4) as usize {
+        return false;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let Ok(stream) = InMemoryRandomAccessStream::new() else {
+        return false;
+    };
+    let Ok(enc_id) = BitmapEncoder::PngEncoderId() else {
+        return false;
+    };
+    let Ok(enc_op) = BitmapEncoder::CreateAsync(enc_id, &stream) else {
+        return false;
+    };
+    let Ok(enc) = enc_op.get() else {
+        return false;
+    };
+    if enc
+        .SetPixelData(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            w as u32,
+            h as u32,
+            96.0,
+            96.0,
+            bgra,
+        )
+        .is_err()
+    {
+        return false;
+    }
+    if enc.FlushAsync().ok().and_then(|op| op.get().ok()).is_none() {
+        return false;
+    }
+    let Ok(sz) = stream.Size() else {
+        return false;
+    };
+    if sz == 0 {
+        return false;
+    }
+    let _ = stream.Seek(0);
+    let Ok(reader) = DataReader::CreateDataReader(&stream) else {
+        return false;
+    };
+    if reader.LoadAsync(sz as u32).ok().and_then(|op| op.get().ok()).is_none() {
+        return false;
+    }
+    let mut png_bytes = vec![0u8; sz as usize];
+    if reader.ReadBytes(&mut png_bytes).is_err() {
+        return false;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, &png_bytes).is_ok()
 }

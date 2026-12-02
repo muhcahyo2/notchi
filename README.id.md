@@ -21,10 +21,9 @@
 
 ## Showcase
 
-<!--
-  TODO: Tambahkan GIF/MP4 demo 20-30 detik (60 FPS) di sini.
--->
-> **Preview Demo Segera Hadir:** Rekam klip 20–30 detik (Media + Lirik, File Shelf drag-and-drop, OCR Snip, dan penggunaan RAM di Task Manager) lalu sematkan di sini.
+<div align="center">
+  <img src="web/public/images/notchi-media.png" alt="Notchi v1.0.0 Media & Lirik Tersinkron" width="680" />
+</div>
 
 ---
 

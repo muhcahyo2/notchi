@@ -611,6 +611,16 @@ impl AppState {
 
         let monitors = enumerate_monitors();
         self.sync_monitor_dpi_with(&monitors);
+        self.render_to_canvas(w, h);
+
+        let (sx, sy, _, _) = self.compute_window_pos_with(&monitors, w, h, self.canvas.scale);
+        self.canvas.present(self.hwnd, sx, sy);
+        unsafe {
+            ensure_topmost(self.hwnd);
+        }
+    }
+
+    fn render_to_canvas(&mut self, w: i32, h: i32) {
         self.canvas
             .set_font_scale((self.cfg.font_size_px as f32) / 13.0);
         self.canvas.begin(w, h);
@@ -646,12 +656,6 @@ impl AppState {
             NotchMode::Collapsed => self.draw_collapsed(w, h),
             NotchMode::Hud => self.draw_hud(w, h),
             NotchMode::Expanded => self.draw_expanded(w, h),
-        }
-
-        let (sx, sy, _, _) = self.compute_window_pos_with(&monitors, w, h, self.canvas.scale);
-        self.canvas.present(self.hwnd, sx, sy);
-        unsafe {
-            ensure_topmost(self.hwnd);
         }
     }
 
@@ -4701,5 +4705,173 @@ mod tests {
         assert_eq!(clamp_to_monitors(&[m1, m2_offset], 1850, 10, 220, 32), (1700, 10));
         // Disconnected m2: stored position at x=2500 snaps cleanly back to m1
         assert_eq!(clamp_to_monitors(&[m1], 2500, 8, 220, 32), (1700, 8));
+    }
+
+    #[test]
+    #[ignore]
+    fn export_real_app_screenshots() {
+        i18n::set_lang("en");
+        let scale = 2.0f32;
+        let mut cfg = Config::default();
+        cfg.lang = "en".to_string();
+        cfg.todos = vec![
+            (true, "Ship Notchi v1.0.0 release".to_string()),
+            (false, "Record 60fps Windows demo".to_string()),
+            (false, "Submit Winget manifest".to_string()),
+        ];
+        cfg.pinned_clips = vec!["cargo build --release --locked".to_string()];
+
+        // 44x44 BGRA album art gradient
+        let mut art = vec![0u8; (ART_SIZE * ART_SIZE * 4) as usize];
+        for y in 0..ART_SIZE {
+            for x in 0..ART_SIZE {
+                let idx = ((y * ART_SIZE + x) * 4) as usize;
+                let fx = x as f32 / ART_SIZE as f32;
+                let fy = y as f32 / ART_SIZE as f32;
+                art[idx] = (180.0 - fy * 90.0) as u8;     // B
+                art[idx + 1] = (110.0 + fx * 80.0) as u8; // G
+                art[idx + 2] = (30.0 + fx * 60.0) as u8;  // R
+                art[idx + 3] = 255;                       // A
+            }
+        }
+
+        let mut canvas = Canvas::new((468.0 * scale) as i32, (282.0 * scale) as i32);
+        canvas.set_scale(scale);
+
+        let mut st = AppState {
+            hwnd: HWND(std::ptr::null_mut()),
+            canvas,
+            cfg,
+            mode: NotchMode::Expanded,
+            tab: Tab::Media,
+            hud_kind: HudKind::Volume,
+            toast_text: String::new(),
+            cur_w: 468.0,
+            cur_h: 282.0,
+            target_w: 468.0,
+            target_h: 282.0,
+            animating: false,
+            hover_x: -1,
+            hover_y: -1,
+            tracking_leave: false,
+            peek_timer_on: false,
+            lyrics_tick: 0,
+            media_tx: None,
+            media: MediaState {
+                title: "Midnight City".to_string(),
+                artist: "M83".to_string(),
+                is_playing: true,
+                has_session: true,
+                position_ms: 72_000,
+                duration_ms: 243_000,
+                updated_at: Some(std::time::Instant::now()),
+                art: Some(art),
+            },
+            lyrics: LyricsData {
+                track_key: "midnight city|m83".to_string(),
+                lines: vec![
+                    (65_000, "Waiting in a car".to_string()),
+                    (70_000, "Waiting for a ride in the dark".to_string()),
+                    (76_000, "The night city grows".to_string()),
+                ],
+                status: LyricsStatus::Ready,
+                is_synced: true,
+            },
+            lyrics_timer_on: false,
+            last_lyric_idx: Some(1),
+            lyric_anim: 1.0,
+            shelf_files: vec![
+                PathBuf::from("screenshot_1042.png"),
+                PathBuf::from("release-notes.md"),
+                PathBuf::from("notchi-v1.0.0.zip"),
+            ],
+            clip_history: VecDeque::from(vec![
+                "Get-FileHash .\\notchi.exe -Algorithm SHA256".to_string(),
+                "https://github.com/muhcahyo2/notchi".to_string(),
+            ]),
+            shelf_file_scroll: 0,
+            shelf_clip_scroll: 0,
+            drag_pending: None,
+            win_drag_start: None,
+            win_dragging: false,
+            win_resize_start: None,
+            win_resizing: false,
+            pomo_running: false,
+            pomo_phase: PomoPhase::Focus,
+            pomo_secs: 25 * 60,
+            pomo_total_secs: 25 * 60,
+            quick_timer_secs: 0,
+            quick_timer_label: String::new(),
+            focus_right: FocusRightTab::Todo,
+            water_mins_since_rem: 0,
+            water_snooze_mins: 0,
+            water_reset_confirm: false,
+            todo_adding: false,
+            todo_draft: String::new(),
+            todo_cursor: 0,
+            notes_editing: false,
+            notes_cursor: 0,
+            ask_input: "15% off 240".to_string(),
+            ask_cursor: 11,
+            ask_sel_all: false,
+            ask_answer: "204".to_string(),
+            ask_loading: false,
+            ask_mode: AskMode::Ask,
+            last_ac_line: 1,
+            low_batt_warned: false,
+            power_pct: 92,
+            power_charging: true,
+            has_battery: true,
+            cf_exclude_mon: 0,
+            cf_can_history: 0,
+            tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON::default(),
+            taskbar_created_msg: 0,
+            hidden_fs: false,
+            mic_active: false,
+            cam_active: false,
+            caps_on: false,
+            keep_awake: true,
+            awake_rem_mins: 30,
+            mic_muted: false,
+            todo_scroll: 0,
+            last_foreign_hwnd: HWND(std::ptr::null_mut()),
+        };
+
+        let out_dir = PathBuf::from("web").join("public").join("images");
+
+        // 1. Collapsed pill with synced lyrics (280x76 @ 2x)
+        st.mode = NotchMode::Collapsed;
+        st.render_to_canvas(280, 76);
+        let (w, h, b) = st.canvas.snapshot_bgra();
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-pill.png"), w, h, &b));
+
+        // 2. Expanded Media & Synced Lyrics (468x282 @ 2x)
+        st.mode = NotchMode::Expanded;
+        st.tab = Tab::Media;
+        st.render_to_canvas(468, 282);
+        let (w, h, b) = st.canvas.snapshot_bgra();
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-media.png"), w, h, &b));
+
+        // 3. Expanded Shelf & Clipboard (468x282 @ 2x)
+        st.tab = Tab::Shelf;
+        st.render_to_canvas(468, 282);
+        let (w, h, b) = st.canvas.snapshot_bgra();
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-shelf.png"), w, h, &b));
+
+        // 4. Expanded Ask (468x282 @ 2x)
+        st.tab = Tab::Ask;
+        st.render_to_canvas(468, 282);
+        let (w, h, b) = st.canvas.snapshot_bgra();
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-ask.png"), w, h, &b));
+
+        // 5. Expanded Focus (468x282 @ 2x)
+        st.tab = Tab::Focus;
+        st.render_to_canvas(468, 282);
+        let (w, h, b) = st.canvas.snapshot_bgra();
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-focus.png"), w, h, &b));
+
+        // 6. Native Settings (560x456 @ 2x)
+        let (sw, sh, sb) = settings::render_snapshot_bgra(scale);
+        assert!(canvas::save_bgra_png(&out_dir.join("notchi-settings.png"), sw, sh, &sb));
     }
 }
