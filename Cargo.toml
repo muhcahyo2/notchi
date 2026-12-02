@@ -2,7 +2,13 @@
 name = "notchi"
 version = "1.0.0"
 edition = "2021"
+description = "Dynamic Island / Living Notch for Windows in ~566 KB of pure Rust (Win32/WinRT, zero Electron)"
+license = "MIT"
+homepage = "https://github.com/muhcahyo2/notchi"
 repository = "https://github.com/muhcahyo2/notchi"
+readme = "README.md"
+keywords = ["windows", "notch", "dynamic-island", "win32", "utility"]
+categories = ["gui", "os::windows-apis"]
 
 [dependencies]
 windows-core = "0.58"

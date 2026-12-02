@@ -1,158 +1,146 @@
+<div align="center">
+
 # Notchi
 
-**Bahasa:** Indonesia | [English](README.en.md)
+**Dynamic Island for Windows — in ~566 KB of pure Rust. Zero Electron.**
 
-**Living Notch untuk Windows**: aplikasi utilitas desktop ringan berbasis Rust dan Win32/WinRT native yang menghadirkan *interactive notch* di bagian atas layar untuk kontrol media, lirik tersinkron, fokus Pomodoro, pengingat minum, rak file & clipboard, OCR layar, color picker, kalkulator/konversi cepat, hingga asisten Gemini AI.
+English | [Bahasa Indonesia](README.id.md)
 
-- **Versi:** `1.0.0`
-- **Package / Binary:** `notchi` (`notchi.exe`)
-- **Platform:** Windows (Native Win32 + WinRT, tanpa WebView/framework GUI eksternal)
+[![Latest Release](https://img.shields.io/github/v/release/muhcahyo2/notchi?style=flat-square&color=38BDF8)](https://github.com/muhcahyo2/notchi/releases/latest)
+[![Total Downloads](https://img.shields.io/github/downloads/muhcahyo2/notchi/total?style=flat-square&color=10B981)](https://github.com/muhcahyo2/notchi/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/muhcahyo2/notchi/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/muhcahyo2/notchi/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows)](https://github.com/muhcahyo2/notchi/releases/latest)
+[![Binary Size](https://img.shields.io/badge/Binary%20Size-~566%20KB-F59E0B?style=flat-square)](#why-notchi)
 
----
+**[Download Latest Release](https://github.com/muhcahyo2/notchi/releases/latest)** · **[Features](#features)** · **[Shortcuts](#keyboard-shortcuts)** · **[Roadmap](ROADMAP.md)** · **[Sponsor / Support](#support-notchi)**
 
-## Fitur Utama
-
-### 1. Media & Lirik Tersinkron
-- Mendeteksi pemutaran media aktif di Windows (Spotify, browser, pemutar musik, dll.) melalui **Global System Media Transport Controls** (`src/media.rs`).
-- Menampilkan judul lagu, artis, *album art*, status putar/jeda, tombol kontrol (**Prev / Play-Pause / Next**), serta *seek* langsung dengan mengklik *progress bar*.
-- Mengambil dan menyinkronkan lirik secara otomatis dari **`lrclib.net`** (`src/lyrics.rs`), dengan pengaturan jumlah baris saat *collapsed* (`1`, `2`, `3`, atau `5` baris) dan penyesuaian offset waktu (`0`, `300`, `600`, `1000` ms).
-
-### 2. Focus (Pomodoro, Stopwatch, To-Do & Catatan)
-- Timer **Pomodoro** dengan fase `Focus`, `ShortBreak`, `LongBreak`, serta mode **Stopwatch** dan pelacakan sesi/menit fokus harian.
-- Daftar **To-Do** interaktif dan tab **Notes** untuk catatan cepat yang tersimpan otomatis.
-
-### 3. Water (Pelacak Hidrasi)
-- Mencatat asupan air harian (`ml`), kapasitas botol minum, dan jumlah isi ulang (*refill*).
-- Pengingat minum berkala pada rentang jam aktif (`water_start_hour`–`water_end_hour`) dengan tombol cepat **Drank**, **Refilled**, dan **Snooze**.
-
-### 4. Shelf (Rak File & Riwayat Clipboard)
-- **File Shelf:** Tarik file masuk ke notch untuk disimpan sementara (maksimal 16 item), otomatis menyimpan *screenshot* clipboard ke Shelf (dibersihkan otomatis saat dihapus/clear), dan tarik keluar langsung ke aplikasi lain melalui OLE drag-and-drop (`src/drag.rs`).
-- **Clipboard History & Pinned Clips:** Menyimpan hingga 15 riwayat teks terakhir secara real-time plus hingga **8 klip tersemat (`★`)** yang tetap tersimpan di `config.ini`, dengan perlindungan privasi yang mengabaikan item rahasia dari password manager (`ExcludeClipboardContentFromMonitorProcessing` & `CanIncludeInClipboardHistory`).
-
-### 5. Ask (Kalkulator, Konversi, Timer, Utilitas & Gemini AI)
-Ketik langsung pada tab **Ask** lalu tekan `Enter` (klik kartu jawaban untuk menyalin):
-- **Kalkulator, Persentase, Tip & Split Bill (Offline):** Operasi `+`, `-`, `*`/`x`, `/`, `%`, `^`, tanda kurung, pemisah ribuan (`1,500,000`), `X% of Y`, `X% off Y`, `X% tip Y`, dan `split <total> / <orang>` (`src/calc.rs`).
-- **Konversi Satuan & Warna (Offline):** Suhu (`c`/`f`/`k`), panjang (`mm`–`mi`), berat (`mg`–`lbs`), data (`b`–`tb`), waktu (`s`–`d`), volume (`ml`, `l`, `tsp`, `tbsp`, `cup`, `floz`, `gal`), kecepatan (`ms`, `kmh`, `mph`, `knot`), luas (`cm2`, `m2`, `km2`, `ft2`, `ha`, `acre`), serta inspeksi `#HEX` ke `rgb()` / `hsl()`.
-- **Konversi Mata Uang:** Mengambil kurs terkini melalui `open.er-api.com` (contoh: `100 usd to idr`).
-- **Quick Web Search & URL:** `? <query>` / `g <query>` (Google), `yt <query>` (YouTube), atau tempel URL `https://...`.
-- **Timer Cepat:** `timer 10m`, `/timer 45s stretch`, atau `remind 1h meeting`.
-- **Google Gemini AI (`gemini-2.5-flash`):** Mendukung mode **Ask**, **Translate** (ID/EN), **Grammar**, dan **Summarize** (`src/ai.rs`). Atur API key menggunakan perintah `/key <GEMINI_API_KEY>`.
-
-#### Slash Commands di Tab Ask
-| Perintah | Fungsi |
-| --- | --- |
-| `/ocr` | Memulai snip OCR layar |
-| `/shot` | Screenshot snip area layar (copy ke clipboard + Shelf) |
-| `/pick` | Memulai Color Picker (`#HEX` dengan preview langsung) |
-| `/pin` | Sematkan / lepas jendela aktif agar selalu di atas (*Always on Top*) |
-| `/awake [30m]` | Mengaktifkan / mematikan mode **Keep Awake (Caffeine)** |
-| `/pass [16]` | Membuat kata sandi acak kuat (CSPRNG, `8`–`64` karakter) |
-| `/mic` | Membisukan / mengaktifkan mikrofon |
-| `/audio` | Mengganti perangkat output audio aktif |
-| `/dnd` | Mengaktifkan / mematikan mode Do Not Disturb |
-| `/lock` | Mengunci PC Windows (`LockWorkStation`) |
-| `/water` | Mencatat minum air (+1 porsi) |
-| `/pomo <menit>` | Memulai timer Pomodoro fokus (`1`–`90` menit) |
-| `/timer <durasi> [label]` | Menjalankan quick timer (contoh: `/timer 45s stretch`) |
-| `/date` & `/days YYYY-MM-DD` | Info tanggal hari ini & hitung mundur hari |
-| `/uuid`, `/b64`, `/b64d`, `/time`, `/len` | Utilitas developer offline |
-| `/upper`, `/lower`, `/title` | Konversi huruf besar/kecil/judul |
-| `/key <API_KEY>` | Menyimpan Google Gemini API key |
-| `/clear` | Menghapus daftar file Shelf & riwayat Clipboard |
-| `/settings` | Membuka jendela Pengaturan |
-| `/help` | Menampilkan daftar perintah |
-
-### 6. Quick Tools Dock, HUD Live, OCR & Screenshot
-- **Quick Tools Dock:** Baris tombol cepat di bagian bawah notch yang diperluas (**OCR**, **Shot**, **Color**, **Mic**, **Audio**, **Awake**, **DND**).
-- **HUD Otomatis & Indikator Privasi:** Menampilkan indikator langsung saat volume sistem berubah (`src/audio.rs`), Caps Lock ON/OFF, status daya/baterai, titik privasi mikrofon/kamera pada pill, serta notifikasi Pomodoro & Air Minum.
-- **Gestur Pill:** *Scroll* pada pill untuk mengatur volume, *Middle-click* untuk Play/Pause media, dan *Right-click* untuk membuka menu cepat.
-- **Smart Screen OCR & Screenshot Snip (`src/ocr.rs`):** Drag area layar untuk mengekstrak teks (`Windows.Media.Ocr.OcrEngine`) atau mengambil screenshot langsung ke clipboard & Shelf.
-- **Live Color Picker (`#HEX`):** Preview warna piksel secara langsung saat kursor bergerak, lalu klik untuk menyalin kode `#HEX`.
-
-### 7. Kustomisasi, System Tray & Multi-Bahasa
-- Mendukung mode *Minimal Pill*, *Hover to Peek*, sembunyi otomatis saat aplikasi/game *fullscreen*, pengaturan transparansi (`40%`–`100%`), ukuran font, skala jendela (`75%`–`150%`), drag bebas lintas monitor (dengan penyesuaian DPI otomatis), pemilihan monitor di Settings, dan *Autostart with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
-- **Auto-Update Otomatis (`src/updater.rs`):** Memeriksa rilis terbaru di `https://github.com/muhcahyo2/notchi/releases`, memverifikasi SHA-256 (`checksums.sha256`), lalu menampilkan tombol **Restart** pada HUD (atau otomatis diterapkan saat aplikasi ditutup).
-- Bahasa bawaan: **English (`en`)**, **Indonesia (`id`)**, dan **Español (`es`)** dari folder `langs/`. Anda juga dapat menambahkan terjemahan baru dengan menaruh file `<code>.ini` di folder `langs/` di sebelah aplikasi (atau merujuk template `langs/en.ini`).
+</div>
 
 ---
 
-## Pintasan Keyboard (Global Hotkeys)
+## Showcase
 
-| Shortcut | Aksi |
-| --- | --- |
-| `Ctrl + Alt + Space` | Membuka / fokus ke tab **Ask** |
-| `Ctrl + Alt + S` | Menjalankan **Screenshot Snip** |
-| `Ctrl + Alt + T` | Menjalankan **Smart Screen OCR** |
-| `Ctrl + Alt + P` | Sematkan / lepas jendela aktif (*Always on Top*) |
-| `Ctrl + Alt + M` | Bisukan / aktifkan mikrofon |
+<!--
+  TODO: Drop a 20-30s 60fps demo GIF/MP4 here (e.g. `assets/demo.gif` or drag-and-drop an MP4 on GitHub)
+  Recommended sequence:
+  1. Spotify playing + synced lyrics scrolling in the notch
+  2. Dragging a file onto the notch Shelf & dragging it out
+  3. Quick Screen OCR / Screenshot Snip + Volume HUD
+  4. Task Manager showing ~566 KB binary & single-digit MB RAM
+-->
+> **Demo Preview Coming Soon:** Record a 20–30s clip of Notchi in action (Media + Lyrics, File Shelf drag-and-drop, OCR Snip, and Task Manager RAM usage) and embed it here!
 
 ---
 
-## Build & Pengujian
+## Why Notchi?
 
-### Prasyarat
-- **OS:** Windows 10 / Windows 11
-- **Toolchain:** [Rust & Cargo](https://www.rust-lang.org/tools/install) (edition 2021)
-- **Opsional:** Windows 10 SDK (`rc.exe`) agar `build.rs` dapat menyematkan ikon aplikasi dan `VERSIONINFO` ke dalam `notchi.exe`.
+Most desktop notch/HUD utilities bundle Electron or WebView2, eating **80–200 MB of disk** and **150+ MB of RAM** just to sit at the top of your screen. Notchi is built from scratch in **pure Rust + native Win32/WinRT** (`windows` + `windows-core` only).
 
-### Perintah
+| | Notchi | Typical Electron / WebView2 Utilities |
+| :--- | :--- | :--- |
+| **Binary Size** | **~566 KB** (single portable `.exe`) | 80 – 200 MB |
+| **Runtime Dependencies** | **Zero** (no Electron, no WebView2, no .NET) | Chromium / Node.js / WebView2 |
+| **Memory Footprint** | **Single-digit MB** idle (active working-set trim) | 120 – 300+ MB |
+| **Privacy & Telemetry** | **100% local** (`%LOCALAPPDATA%\Notchi\config.ini`), password-manager clipboard exclusion | Often includes analytics/cloud sync |
+| **Auto-Update** | **Built-in** SHA-256 verified GitHub Releases updater | Heavy updater frameworks |
+
+---
+
+## Features
+
+- **Media & Synced Lyrics:** Detects active playback (Spotify, browsers, players) via Windows SMTC (`Prev / Play-Pause / Next`, clickable seek bar, album art) and syncs LRC lyrics from `lrclib.net` with configurable line count & timing offset.
+- **File Shelf & Private Clipboard:** Drag files onto the notch (up to 16 items), auto-capture clipboard screenshots, and drag them out into any app via OLE drag-and-drop. Includes real-time clipboard history (15 recent + 8 pinned `★` clips) while respecting password-manager exclusion flags.
+- **Ask Bar (Offline Utilities + Gemini AI):** Press `Ctrl + Alt + Space` for instant math, percentages, tip/split-bill, unit & color conversions, live currency rates (`open.er-api.com`), quick timers, web search, and **Google Gemini AI** (`Ask`, `Translate`, `Grammar`, `Summarize` via `/key <GEMINI_API_KEY>`).
+- **Quick Tools Dock & Live HUD:** One-click **Screen OCR** (`Windows.Media.Ocr`), **Screenshot Snip**, **Live Color Picker (`#HEX`)**, **Mic Mute**, **Audio Output Switcher**, **Keep Awake**, and **DND**. Automatic HUD alerts for Volume, Caps Lock, Power/Battery, and Mic/Camera privacy dots.
+- **Focus & Hydration:** Built-in **Pomodoro** (`Focus`, `ShortBreak`, `LongBreak`), **Stopwatch**, **To-Do** checklist, **Notes**, and **Water Tracker** reminders.
+- **Multi-Monitor & i18n:** Cross-monitor drag with per-monitor DPI scaling, *Minimal Pill*, *Hover to Peek*, fullscreen auto-hide, and built-in **English (`en`)**, **Indonesia (`id`)**, and **Español (`es`)** (plus custom `langs/<code>.ini`).
+
+<details>
+<summary><strong>Full Ask Slash Commands Reference</strong></summary>
+
+| Command | Action |
+| :--- | :--- |
+| `/ocr` | Start screen OCR snip |
+| `/shot` | Start Screenshot snip (copy to clipboard + Shelf) |
+| `/pick` | Start live Color Picker (`#HEX`) |
+| `/pin` | Toggle Always-on-Top for the active window |
+| `/awake [30m]` | Toggle **Keep Awake (Caffeine)** |
+| `/pass [16]` | Generate a strong CSPRNG password (`8`–`64` chars) |
+| `/mic` | Toggle default microphone mute |
+| `/audio` | Switch active audio output device |
+| `/dnd` | Toggle Do Not Disturb mode |
+| `/lock` | Lock Windows PC (`LockWorkStation`) |
+| `/water` | Log a water drink |
+| `/pomo <minutes>` | Start a Pomodoro focus timer (`1`–`90` minutes) |
+| `/timer <duration> [label]` | Start a quick timer (e.g., `/timer 45s stretch`) |
+| `/date` & `/days YYYY-MM-DD` | Today's date info & day countdown |
+| `/uuid`, `/b64`, `/b64d`, `/time`, `/len` | Offline developer utilities |
+| `/upper`, `/lower`, `/title` | Text case conversion |
+| `/key <API_KEY>` | Save Google Gemini API key |
+| `/clear` | Clear Shelf files & Clipboard history |
+| `/settings` | Open the Settings window |
+| `/help` | Show command cheat sheet |
+
+</details>
+
+---
+
+## Installation
+
+### Portable Download (Recommended)
+1. Download `notchi.exe` or `notchi-vX.Y.Z-windows-x64.zip` from **[GitHub Releases](https://github.com/muhcahyo2/notchi/releases/latest)**.
+2. Run `notchi.exe` — no installer required.
+
+> **Note on Windows SmartScreen:** Because Notchi is an independent open-source binary not yet code-signed, Windows SmartScreen may show a prompt on first launch (*More info → Run anyway*). You can verify the binary integrity against `checksums.sha256` in each release:
+> ```powershell
+> Get-FileHash .\notchi.exe -Algorithm SHA256
+> ```
+> Signed **Winget / MSIX / Microsoft Store** packages are planned on the [Roadmap](ROADMAP.md).
+
+### Build from Source
+Requires Windows 10/11 and [Rust & Cargo](https://www.rust-lang.org/tools/install) (edition 2021). Optional: Windows 10 SDK (`rc.exe`) for embedding the app icon and `VERSIONINFO`.
+
 ```powershell
-# Jalankan dalam mode debug
-cargo run
-
-# Build rilis (ukuran biner dioptimalkan di Cargo.toml)
-cargo build --release
-
-# Jalankan unit test
-cargo test
+cargo test --locked
+cargo build --release --locked
 ```
 
-Hasil build rilis tersedia di `target\release\notchi.exe`.
-
-### Rilis Otomatis (GitHub Releases)
-Versi aplikasi dikelola terpusat di `Cargo.toml`:
-1. Ubah `version` di `Cargo.toml` (mis. `0.7.21`).
-2. Commit perubahan, lalu buat dan push tag:
-   ```powershell
-   git tag v0.7.21
-   git push origin main --tags
-   ```
-3. GitHub Actions (`.github/workflows/release.yml`) akan otomatis menjalankan `cargo test`, `cargo build --release`, dan mem-publish `notchi.exe`, paket `.zip` portable, serta `checksums.sha256` ke GitHub Releases.
+The optimized binary is output to `target\release\notchi.exe`.
 
 ---
 
-## Konfigurasi & Penyimpanan Data
+## Keyboard Shortcuts
 
-Semua preferensi, API key Gemini, daftar To-Do, catatan, progres harian Pomodoro & air minum, serta riwayat Shelf/Clipboard (jika diaktifkan) disimpan di:
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl + Alt + Space` | Open / focus the **Ask** tab |
+| `Ctrl + Alt + S` | Launch **Screenshot Snip** |
+| `Ctrl + Alt + T` | Launch **Smart Screen OCR** |
+| `Ctrl + Alt + P` | Toggle Always-on-Top for active window |
+| `Ctrl + Alt + M` | Toggle default microphone mute |
 
-```text
-%LOCALAPPDATA%\Notchi\config.ini
-```
+*Pill gestures:* **Scroll** on the pill to adjust volume · **Middle-click** to Play/Pause · **Right-click** for the quick menu.
 
 ---
 
-## Struktur Proyek
+## Contributing & Translations
 
-```text
-notchi/
-├── .github/workflows/
-│   └── release.yml   # CI/CD otomatis build & publish GitHub Releases pada tag v*
-├── Cargo.toml        # Konfigurasi crate `notchi`, versi tunggal & fitur Win32/WinRT
-├── build.rs          # Generator ikon/resource Windows & embed bahasa bawaan
-├── langs/            # File terjemahan bawaan (en.ini, id.ini, es.ini)
-└── src/
-    ├── main.rs       # Window loop, manajemen state, UI notch, hotkey & event
-    ├── canvas.rs     # Renderer 2D GDI/DIB & UpdateLayeredWindow
-    ├── config.rs     # Load/save config.ini & Windows Registry autostart
-    ├── settings.rs   # Jendela Settings & halaman panduan
-    ├── tray.rs       # System tray icon & menu konteks
-    ├── i18n.rs       # Loader bahasa bawaan & folder langs/*.ini
-    ├── updater.rs    # Auto-updater GitHub Releases + verifikasi SHA-256
-    ├── media.rs      # Kontrol media & thumbnail album via WinRT SMTC
-    ├── lyrics.rs     # Fetch & sinkronisasi lirik LRC dari lrclib.net
-    ├── audio.rs      # Pemantau volume sistem (IAudioEndpointVolumeCallback)
-    ├── drag.rs       # OLE drag-and-drop file keluar dari Shelf
-    ├── ocr.rs        # Overlay screen snip OCR (WinRT OcrEngine) & Color Picker
-    ├── calc.rs       # Parser matematika, konversi satuan/kurs & quick timer
-    └── ai.rs         # Integrasi Google Gemini API via WinHTTP
-```
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first — we keep Notchi lean (`< 1 MB`, pure Win32/WinRT, zero heavy crates).
+
+Want Notchi in your language? Adding a translation takes 5 minutes: copy `langs/en.ini` to `langs/<code>.ini`, translate the values, and run `cargo test` (our test suite automatically verifies completeness).
+
+---
+
+## Support Notchi
+
+Notchi is **100% free and open source** under the MIT License. If it saves you time or makes your Windows desktop feel alive:
+
+- **Star this repository** — it helps other Windows & Rust users discover Notchi.
+- **Sponsor development** via **[GitHub Sponsors](https://github.com/sponsors/muhcahyo2)** (coming soon: an optional paid Microsoft Store convenience release to fund code-signing certificates and ongoing development).
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

@@ -51,7 +51,8 @@ jobs:
           Copy-Item target/release/notchi.exe dist/notchi.exe
           Copy-Item target/release/notchi.exe dist/portable/notchi.exe
           Copy-Item README.md dist/portable/README.md
-          Copy-Item README.en.md dist/portable/README.en.md
+          Copy-Item README.id.md dist/portable/README.id.md
+          Copy-Item LICENSE dist/portable/LICENSE
           Copy-Item -Recurse langs dist/portable/langs
 
           $zipPath = "dist/notchi-v$ver-windows-x64.zip"
