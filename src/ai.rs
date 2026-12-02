@@ -12,13 +12,46 @@ pub const WM_APP_AI_RESULT: u32 = 0x8004;
 
 static AI_RESULT: Mutex<Option<String>> = Mutex::new(None);
 
+#[derive(Clone, Debug)]
+pub struct AiRequest {
+    pub provider: String,
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+    pub prompt: String,
+}
+
 pub fn take_result() -> Option<String> {
     AI_RESULT.lock().ok().and_then(|mut g| g.take())
 }
 
-pub fn ask_gemini_async(hwnd_raw: usize, api_key: String, prompt: String) {
+pub fn default_model_for(provider: &str) -> &'static str {
+    match provider {
+        "openai" => "gpt-4o-mini",
+        "groq" => "llama-3.3-70b-versatile",
+        "openrouter" => "google/gemini-2.0-flash-001",
+        "ollama" => "llama3.2",
+        _ => "gemini-2.5-flash",
+    }
+}
+
+pub fn default_endpoint_for(provider: &str) -> &'static str {
+    match provider {
+        "openai" => "https://api.openai.com/v1/chat/completions",
+        "groq" => "https://api.groq.com/openai/v1/chat/completions",
+        "openrouter" => "https://openrouter.ai/api/v1/chat/completions",
+        "ollama" => "http://127.0.0.1:11434/v1/chat/completions",
+        _ => "",
+    }
+}
+
+pub fn provider_requires_key(provider: &str) -> bool {
+    provider != "ollama"
+}
+
+pub fn ask_async(hwnd_raw: usize, req: AiRequest) {
     std::thread::spawn(move || {
-        let res = match call_gemini(&api_key, &prompt) {
+        let res = match call_provider(&req) {
             Ok(txt) => txt,
             Err(e) => format!("Error: {}", e),
         };
@@ -53,19 +86,111 @@ fn escape_json(s: &str) -> String {
     out
 }
 
-fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
-    let body = format!(
-        "{{\"contents\":[{{\"parts\":[{{\"text\":\"{}\"}}]}}]}}",
-        escape_json(prompt)
-    );
+pub fn parse_http_url(url: &str) -> Option<(bool, String, u16, String)> {
+    let trimmed = url.trim();
+    let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return None;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
+        if let Ok(p) = p_str.parse::<u16>() {
+            (h.to_string(), p)
+        } else {
+            (authority.to_string(), if is_https { 443 } else { 80 })
+        }
+    } else {
+        (authority.to_string(), if is_https { 443 } else { 80 })
+    };
+    Some((is_https, host, port, path.to_string()))
+}
+
+fn call_provider(req: &AiRequest) -> Result<String, String> {
+    let provider = req.provider.trim().to_ascii_lowercase();
+    let model = if req.model.trim().is_empty() {
+        default_model_for(&provider).to_string()
+    } else {
+        req.model.trim().to_string()
+    };
+
+    if provider == "gemini" || provider.is_empty() {
+        let body = format!(
+            "{{\"contents\":[{{\"parts\":[{{\"text\":\"{}\"}}]}}]}}",
+            escape_json(&req.prompt)
+        );
+        let path = format!(
+            "/v1beta/models/{}:generateContent?key={}",
+            model,
+            req.api_key.trim()
+        );
+        let text = post_json(
+            true,
+            "generativelanguage.googleapis.com",
+            443,
+            &path,
+            "Content-Type: application/json\r\n",
+            &body,
+        )?;
+        extract_gemini_text(&text).ok_or_else(|| {
+            extract_json_string_after(&text, "\"message\"")
+                .unwrap_or_else(|| "Unexpected Gemini response".into())
+        })
+    } else {
+        let endpoint = if req.base_url.trim().is_empty() {
+            default_endpoint_for(&provider).to_string()
+        } else {
+            req.base_url.trim().to_string()
+        };
+        let (is_https, host, port, path) =
+            parse_http_url(&endpoint).ok_or_else(|| "Invalid AI endpoint URL".to_string())?;
+        let body = format!(
+            "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+            escape_json(&model),
+            escape_json(&req.prompt)
+        );
+        let mut headers = String::from("Content-Type: application/json\r\n");
+        let key = req.api_key.trim();
+        if !key.is_empty() {
+            headers.push_str(&format!("Authorization: Bearer {}\r\n", key));
+        }
+        if provider == "openrouter" {
+            headers.push_str("HTTP-Referer: https://github.com/muhcahyo2/notchi\r\nX-Title: Notchi\r\n");
+        }
+        let text = post_json(is_https, &host, port, &path, &headers, &body)?;
+        extract_openai_text(&text).ok_or_else(|| {
+            extract_json_string_after(&text, "\"message\"")
+                .unwrap_or_else(|| "Unexpected AI response".into())
+        })
+    }
+}
+
+fn post_json(
+    is_https: bool,
+    host: &str,
+    port: u16,
+    path: &str,
+    headers_str: &str,
+    body: &str,
+) -> Result<String, String> {
     let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
-    let host = to_wide("generativelanguage.googleapis.com");
+    let whost = to_wide(host);
     let verb = to_wide("POST");
-    let path = to_wide(&format!(
-        "/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        api_key.trim()
-    ));
-    let headers = to_wide("Content-Type: application/json\r\n");
+    let wpath = to_wide(path);
+    let headers = to_wide(headers_str);
+    let flags = if is_https {
+        WINHTTP_FLAG_SECURE
+    } else {
+        windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+    };
 
     unsafe {
         let session = WinHttpOpen(
@@ -78,7 +203,7 @@ fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
         if session.is_null() {
             return Err("WinHttpOpen failed".into());
         }
-        let conn = WinHttpConnect(session, PCWSTR(host.as_ptr()), 443, 0);
+        let conn = WinHttpConnect(session, PCWSTR(whost.as_ptr()), port, 0);
         if conn.is_null() {
             let _ = WinHttpCloseHandle(session);
             return Err("WinHttpConnect failed".into());
@@ -86,11 +211,11 @@ fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
         let req = WinHttpOpenRequest(
             conn,
             PCWSTR(verb.as_ptr()),
-            PCWSTR(path.as_ptr()),
+            PCWSTR(wpath.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
+            flags,
         );
         if req.is_null() {
             let _ = WinHttpCloseHandle(conn);
@@ -98,7 +223,7 @@ fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
             return Err("WinHttpOpenRequest failed".into());
         }
 
-        let _ = WinHttpSetTimeouts(req, 5000, 5000, 10000, 15000);
+        let _ = WinHttpSetTimeouts(req, 5000, 5000, 10000, 20000);
         let body_bytes = body.as_bytes();
         let sent = WinHttpSendRequest(
             req,
@@ -135,20 +260,19 @@ fn call_gemini(api_key: &str, prompt: &str) -> Result<String, String> {
         let _ = WinHttpCloseHandle(conn);
         let _ = WinHttpCloseHandle(session);
 
-        let text = String::from_utf8_lossy(&resp);
-        extract_gemini_text(&text).ok_or_else(|| {
-            if let Some(msg) = extract_json_string_after(&text, "\"message\"") {
-                msg
-            } else {
-                "Unexpected API response".into()
-            }
-        })
+        Ok(String::from_utf8_lossy(&resp).into_owned())
     }
 }
 
 pub fn extract_gemini_text(json: &str) -> Option<String> {
     let idx = json.find("\"candidates\"")?;
     extract_json_string_after(&json[idx..], "\"text\"")
+}
+
+pub fn extract_openai_text(json: &str) -> Option<String> {
+    let idx = json.find("\"choices\"")?;
+    let msg_idx = json[idx..].find("\"message\"")?;
+    extract_json_string_after(&json[idx + msg_idx..], "\"content\"")
 }
 
 fn extract_json_string_after(s: &str, key: &str) -> Option<String> {
@@ -189,7 +313,7 @@ fn extract_json_string_after(s: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_gemini_text;
+    use super::*;
 
     #[test]
     fn parses_gemini_response() {
@@ -198,5 +322,31 @@ mod tests {
             extract_gemini_text(sample),
             Some("Hello \"World\"!\nLine 2 A".to_string())
         );
+    }
+
+    #[test]
+    fn parses_openai_response() {
+        let sample = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Rust is fast."}}]}"#;
+        assert_eq!(extract_openai_text(sample), Some("Rust is fast.".to_string()));
+    }
+
+    #[test]
+    fn parses_http_and_https_urls() {
+        assert_eq!(
+            parse_http_url("http://127.0.0.1:11434/v1/chat/completions"),
+            Some((false, "127.0.0.1".to_string(), 11434, "/v1/chat/completions".to_string()))
+        );
+        assert_eq!(
+            parse_http_url("https://api.openai.com/v1/chat/completions"),
+            Some((true, "api.openai.com".to_string(), 443, "/v1/chat/completions".to_string()))
+        );
+    }
+
+    #[test]
+    fn provider_defaults_and_key_rules() {
+        assert_eq!(default_model_for("gemini"), "gemini-2.5-flash");
+        assert_eq!(default_model_for("ollama"), "llama3.2");
+        assert!(!provider_requires_key("ollama"));
+        assert!(provider_requires_key("openai"));
     }
 }

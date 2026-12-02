@@ -226,6 +226,7 @@ struct AppState {
     mic_muted: bool,
     todo_scroll: usize,
     last_foreign_hwnd: HWND,
+    onboarding_step: u8,
 }
 
 static mut APP: Option<Box<AppState>> = None;
@@ -407,6 +408,42 @@ impl AppState {
         }
     }
 
+    fn expanded_height(&self) -> f32 {
+        if self.onboarding_step > 0 || self.cfg.show_quick_dock {
+            282.0
+        } else {
+            240.0
+        }
+    }
+
+    fn visible_tabs(&self) -> Vec<(Tab, String, i32)> {
+        let mut out = Vec::new();
+        let all = [
+            (self.cfg.show_media, Tab::Media, i18n::tr(K::TabMedia).into_owned()),
+            (self.cfg.show_focus, Tab::Focus, i18n::tr(K::TabFocus).into_owned()),
+            (self.cfg.show_water, Tab::Water, i18n::tr(K::TabWater).into_owned()),
+            (self.cfg.show_shelf, Tab::Shelf, i18n::tr(K::TabShelf).into_owned()),
+            (self.cfg.show_ask, Tab::Ask, i18n::tr(K::TabAsk).into_owned()),
+        ];
+        for (enabled, t, name) in all {
+            if enabled {
+                let tx = 14 + (out.len() as i32) * 76;
+                out.push((t, name, tx));
+            }
+        }
+        if out.is_empty() {
+            out.push((Tab::Media, i18n::tr(K::TabMedia).into_owned(), 14));
+        }
+        out
+    }
+
+    fn ensure_valid_tab(&mut self) {
+        let vis = self.visible_tabs();
+        if !vis.iter().any(|(t, _, _)| *t == self.tab) {
+            self.tab = vis[0].0;
+        }
+    }
+
     fn set_mode(&mut self, mode: NotchMode) {
         self.mode = mode;
         let (tw, th) = match mode {
@@ -417,7 +454,7 @@ impl AppState {
                 HudKind::PowerAlert => (230.0, 38.0),
                 _ => (240.0, 38.0),
             },
-            NotchMode::Expanded => (468.0, 282.0),
+            NotchMode::Expanded => (468.0, self.expanded_height()),
         };
         self.target_w = tw;
         self.target_h = th;
@@ -632,10 +669,36 @@ impl AppState {
         } else {
             ((34u32 * self.cfg.opacity_pct as u32) / 100).clamp(14, 40) as u8
         };
-        let top_bg = Color::rgba(16, 19, 27, bg_a);
-        let bot_bg = Color::rgba(10, 12, 18, bot_a);
+        let (base_top, base_bot) = match self.cfg.theme.as_str() {
+            "midnight" => ((14u8, 22u8, 38u8), (9u8, 14u8, 24u8)),
+            "graphite" => ((24u8, 24u8, 28u8), (15u8, 15u8, 18u8)),
+            "adaptive" => {
+                if let Some((ar, ag, ab)) =
+                    self.media.art.as_deref().and_then(sample_album_art_rgb)
+                {
+                    let blend = |b: u8, t: u8| -> u8 {
+                        ((b as u16 * 84 + t as u16 * 16) / 100) as u8
+                    };
+                    (
+                        (blend(16, ar), blend(19, ag), blend(27, ab)),
+                        (blend(10, ar), blend(12, ag), blend(18, ab)),
+                    )
+                } else {
+                    ((16, 19, 27), (10, 12, 18))
+                }
+            }
+            _ => ((16, 19, 27), (10, 12, 18)),
+        };
+        let top_bg = Color::rgba(base_top.0, base_top.1, base_top.2, bg_a);
+        let bot_bg = Color::rgba(base_bot.0, base_bot.1, base_bot.2, bot_a);
         let border = if hov_coll {
             Color::rgba(125, 211, 252, border_a)
+        } else if self.cfg.theme == "adaptive" {
+            if let Some((ar, ag, ab)) = self.media.art.as_deref().and_then(sample_album_art_rgb) {
+                Color::rgba(ar, ag, ab, border_a.saturating_add(16))
+            } else {
+                Color::rgba(255, 255, 255, border_a)
+            }
         } else {
             Color::rgba(255, 255, 255, border_a)
         };
@@ -1038,14 +1101,270 @@ impl AppState {
         }
     }
 
+    fn draw_onboarding_wizard(&mut self, w: i32, _h: i32) {
+        let step = self.onboarding_step;
+        let title = if step == 1 {
+            "Welcome to Notchi"
+        } else {
+            "Choose Visible Features"
+        };
+        let step_lbl = if step == 1 { "Step 1 / 2" } else { "Step 2 / 2" };
+        self.canvas
+            .draw_text(title, 18, 12, 240, 24, Color::rgb(241, 245, 249), 2, false);
+        self.canvas.fill_rounded_rect(
+            (w - 116) as f32,
+            12.0,
+            72.0,
+            22.0,
+            8.0,
+            Color::rgba(56, 189, 248, 40),
+        );
+        self.canvas.draw_text_centered(
+            step_lbl,
+            w - 116,
+            12,
+            72,
+            22,
+            Color::rgb(125, 211, 252),
+            0,
+        );
+        if self.is_hover(w - 36, 10, 24, 24) {
+            self.canvas.fill_rounded_rect(
+                (w - 36) as f32,
+                10.0,
+                24.0,
+                24.0,
+                7.0,
+                Color::rgba(248, 113, 113, 38),
+            );
+        }
+        self.canvas
+            .draw_text_centered("×", w - 36, 10, 24, 24, Color::rgb(148, 163, 184), 1);
+
+        if step == 1 {
+            self.canvas.draw_text(
+                "Quick Preset",
+                18,
+                40,
+                140,
+                16,
+                Color::rgb(148, 163, 184),
+                0,
+                false,
+            );
+            let presets = [
+                ("All-in-One", "All 5 tabs + Dock", 16, self.cfg.show_water && self.cfg.show_focus && self.cfg.show_ask && self.cfg.show_quick_dock),
+                ("Minimal Media", "Media + Shelf only", 164, self.cfg.show_media && self.cfg.show_shelf && !self.cfg.show_focus && !self.cfg.show_water && !self.cfg.show_ask),
+                ("Focus & Dev", "No Water tracker", 312, self.cfg.show_media && self.cfg.show_focus && self.cfg.show_shelf && self.cfg.show_ask && !self.cfg.show_water),
+            ];
+            for (name, sub, px, active) in presets {
+                let hov = self.is_hover(px, 58, 140, 48);
+                let bg = if active {
+                    Color::rgba(56, 189, 248, 42)
+                } else {
+                    Color::rgba(255, 255, 255, if hov { 22 } else { 12 })
+                };
+                self.canvas.fill_rounded_rect(px as f32, 58.0, 140.0, 48.0, 10.0, bg);
+                if active {
+                    self.canvas.stroke_rounded_rect(px as f32, 58.0, 140.0, 48.0, 10.0, 1.0, Color::rgba(56, 189, 248, 170));
+                }
+                self.canvas.draw_text_centered(name, px, 63, 140, 20, if active { Color::rgb(125, 211, 252) } else { Color::rgb(241, 245, 249) }, 2);
+                self.canvas.draw_text_centered(sub, px, 83, 140, 16, Color::rgb(148, 163, 184), 0);
+            }
+
+            self.canvas.draw_text("Language", 18, 114, 140, 16, Color::rgb(148, 163, 184), 0, false);
+            let langs = [("en", "English", 16), ("id", "Indonesia", 164), ("es", "Español", 312)];
+            for (code, lbl, lx) in langs {
+                let active = self.cfg.lang == code;
+                let hov = self.is_hover(lx, 132, 140, 32);
+                let bg = if active { Color::rgba(56, 189, 248, 45) } else { Color::rgba(255, 255, 255, if hov { 22 } else { 12 }) };
+                self.canvas.fill_rounded_rect(lx as f32, 132.0, 140.0, 32.0, 8.0, bg);
+                self.canvas.draw_text_centered(lbl, lx, 132, 140, 32, if active { Color::rgb(125, 211, 252) } else { Color::rgb(226, 232, 240) }, 0);
+            }
+
+            self.canvas.draw_text("Notch Theme", 18, 172, 140, 16, Color::rgb(148, 163, 184), 0, false);
+            let themes = [("obsidian", "Obsidian", 16), ("adaptive", "Adaptive", 126), ("midnight", "Midnight", 236), ("graphite", "Graphite", 346)];
+            for (code, lbl, tx) in themes {
+                let active = self.cfg.theme == code;
+                let hov = self.is_hover(tx, 190, 106, 32);
+                let bg = if active { Color::rgba(56, 189, 248, 45) } else { Color::rgba(255, 255, 255, if hov { 22 } else { 12 }) };
+                self.canvas.fill_rounded_rect(tx as f32, 190.0, 106.0, 32.0, 8.0, bg);
+                self.canvas.draw_text_centered(lbl, tx, 190, 106, 32, if active { Color::rgb(125, 211, 252) } else { Color::rgb(226, 232, 240) }, 0);
+            }
+
+            self.canvas.fill_rounded_rect(16.0, 238.0, 76.0, 30.0, 8.0, Color::rgba(255, 255, 255, if self.is_hover(16, 238, 76, 30) { 26 } else { 14 }));
+            self.canvas.draw_text_centered("Skip", 16, 238, 76, 30, Color::rgb(203, 213, 225), 0);
+            self.canvas.fill_rounded_rect(306.0, 238.0, 146.0, 30.0, 8.0, Color::rgba(56, 189, 248, if self.is_hover(306, 238, 146, 30) { 80 } else { 58 }));
+            self.canvas.draw_text_centered("Next: Modules ->", 306, 238, 146, 30, Color::rgb(125, 211, 252), 2);
+        } else {
+            let modules = [
+                ("Media & Lyrics", "SMTC + lrclib.net", self.cfg.show_media, 16, 52),
+                ("Focus & To-Do", "Pomodoro + Notes", self.cfg.show_focus, 238, 52),
+                ("Water Tracker", "Hydration reminders", self.cfg.show_water, 16, 110),
+                ("Shelf & Clipboard", "Drag files + history", self.cfg.show_shelf, 238, 110),
+                ("Ask & AI", "Calc, units, Gemini/Ollama", self.cfg.show_ask, 16, 168),
+                ("Quick Tools Dock", "OCR, Shot, Color, Mic", self.cfg.show_quick_dock, 238, 168),
+            ];
+            for (name, sub, on, mx, my) in modules {
+                let hov = self.is_hover(mx, my, 214, 50);
+                let bg = if on { Color::rgba(56, 189, 248, if hov { 48 } else { 32 }) } else { Color::rgba(255, 255, 255, if hov { 20 } else { 10 }) };
+                self.canvas.fill_rounded_rect(mx as f32, my as f32, 214.0, 50.0, 10.0, bg);
+                self.canvas.draw_text(name, mx + 12, my + 7, 142, 18, Color::rgb(241, 245, 249), 2, false);
+                self.canvas.draw_text(sub, mx + 12, my + 26, 142, 16, Color::rgb(148, 163, 184), 0, false);
+                self.canvas.draw_text_centered(
+                    if on { "ON" } else { "OFF" },
+                    mx + 162,
+                    my + 13,
+                    40,
+                    24,
+                    if on { Color::rgb(56, 189, 248) } else { Color::rgb(148, 163, 184) },
+                    2,
+                );
+            }
+
+            self.canvas.fill_rounded_rect(16.0, 238.0, 76.0, 30.0, 8.0, Color::rgba(255, 255, 255, if self.is_hover(16, 238, 76, 30) { 26 } else { 14 }));
+            self.canvas.draw_text_centered("<- Back", 16, 238, 76, 30, Color::rgb(203, 213, 225), 0);
+            let auto_on = config::is_autostart_enabled();
+            self.canvas.fill_rounded_rect(104.0, 238.0, 166.0, 30.0, 8.0, Color::rgba(255, 255, 255, if self.is_hover(104, 238, 166, 30) { 26 } else { 14 }));
+            self.canvas.draw_text_centered(
+                if auto_on { "Autostart: ON" } else { "Autostart: OFF" },
+                104,
+                238,
+                166,
+                30,
+                if auto_on { Color::rgb(125, 211, 252) } else { Color::rgb(203, 213, 225) },
+                0,
+            );
+            self.canvas.fill_rounded_rect(342.0, 238.0, 110.0, 30.0, 8.0, Color::rgba(56, 189, 248, if self.is_hover(342, 238, 110, 30) { 80 } else { 58 }));
+            self.canvas.draw_text_centered("Finish", 342, 238, 110, 30, Color::rgb(125, 211, 252), 2);
+        }
+    }
+
+    fn handle_onboarding_click(&mut self, x: i32, y: i32) {
+        let w = self.cur_w.round() as i32;
+        if y < 38 && x >= w - 36 {
+            self.onboarding_step = 0;
+            self.cfg.ensure_at_least_one_tab();
+            self.cfg.save();
+            self.ensure_valid_tab();
+            self.set_mode(NotchMode::Collapsed);
+            return;
+        }
+        if self.onboarding_step == 1 {
+            if (58..=106).contains(&y) {
+                if (16..=156).contains(&x) {
+                    self.cfg.show_media = true;
+                    self.cfg.show_focus = true;
+                    self.cfg.show_water = true;
+                    self.cfg.show_shelf = true;
+                    self.cfg.show_ask = true;
+                    self.cfg.show_quick_dock = true;
+                } else if (164..=304).contains(&x) {
+                    self.cfg.show_media = true;
+                    self.cfg.show_focus = false;
+                    self.cfg.show_water = false;
+                    self.cfg.show_shelf = true;
+                    self.cfg.show_ask = false;
+                    self.cfg.show_quick_dock = false;
+                } else if (312..=452).contains(&x) {
+                    self.cfg.show_media = true;
+                    self.cfg.show_focus = true;
+                    self.cfg.show_water = false;
+                    self.cfg.show_shelf = true;
+                    self.cfg.show_ask = true;
+                    self.cfg.show_quick_dock = true;
+                }
+                self.render();
+            } else if (132..=164).contains(&y) {
+                let next_lang = if (16..=156).contains(&x) {
+                    Some("en")
+                } else if (164..=304).contains(&x) {
+                    Some("id")
+                } else if (312..=452).contains(&x) {
+                    Some("es")
+                } else {
+                    None
+                };
+                if let Some(l) = next_lang {
+                    self.cfg.lang = l.to_string();
+                    i18n::set_lang(l);
+                    self.render();
+                }
+            } else if (190..=222).contains(&y) {
+                let next_theme = if (16..=122).contains(&x) {
+                    Some("obsidian")
+                } else if (126..=232).contains(&x) {
+                    Some("adaptive")
+                } else if (236..=342).contains(&x) {
+                    Some("midnight")
+                } else if (346..=452).contains(&x) {
+                    Some("graphite")
+                } else {
+                    None
+                };
+                if let Some(t) = next_theme {
+                    self.cfg.theme = t.to_string();
+                    self.render();
+                }
+            } else if (238..=268).contains(&y) {
+                if (16..=92).contains(&x) {
+                    self.onboarding_step = 0;
+                    self.cfg.ensure_at_least_one_tab();
+                    self.cfg.save();
+                    self.ensure_valid_tab();
+                    self.set_mode(NotchMode::Collapsed);
+                } else if (306..=452).contains(&x) {
+                    self.onboarding_step = 2;
+                    self.render();
+                }
+            }
+        } else {
+            if (52..=102).contains(&y) {
+                if (16..=230).contains(&x) && (!self.cfg.show_media || self.cfg.enabled_tab_count() > 1) {
+                    self.cfg.show_media = !self.cfg.show_media;
+                } else if (238..=452).contains(&x) && (!self.cfg.show_focus || self.cfg.enabled_tab_count() > 1) {
+                    self.cfg.show_focus = !self.cfg.show_focus;
+                }
+                self.render();
+            } else if (110..=160).contains(&y) {
+                if (16..=230).contains(&x) && (!self.cfg.show_water || self.cfg.enabled_tab_count() > 1) {
+                    self.cfg.show_water = !self.cfg.show_water;
+                } else if (238..=452).contains(&x) && (!self.cfg.show_shelf || self.cfg.enabled_tab_count() > 1) {
+                    self.cfg.show_shelf = !self.cfg.show_shelf;
+                }
+                self.render();
+            } else if (168..=218).contains(&y) {
+                if (16..=230).contains(&x) && (!self.cfg.show_ask || self.cfg.enabled_tab_count() > 1) {
+                    self.cfg.show_ask = !self.cfg.show_ask;
+                } else if (238..=452).contains(&x) {
+                    self.cfg.show_quick_dock = !self.cfg.show_quick_dock;
+                }
+                self.render();
+            } else if (238..=268).contains(&y) {
+                if (16..=92).contains(&x) {
+                    self.onboarding_step = 1;
+                    self.render();
+                } else if (104..=270).contains(&x) {
+                    let cur = config::is_autostart_enabled();
+                    config::set_autostart(!cur);
+                    self.render();
+                } else if (342..=452).contains(&x) {
+                    self.onboarding_step = 0;
+                    self.cfg.ensure_at_least_one_tab();
+                    self.cfg.save();
+                    self.ensure_valid_tab();
+                    self.set_mode(NotchMode::Expanded);
+                }
+            }
+        }
+    }
+
     fn draw_expanded(&mut self, w: i32, h: i32) {
-        let tabs = [
-            (Tab::Media, i18n::tr(K::TabMedia).into_owned(), 14),
-            (Tab::Focus, i18n::tr(K::TabFocus).into_owned(), 90),
-            (Tab::Water, i18n::tr(K::TabWater).into_owned(), 166),
-            (Tab::Shelf, i18n::tr(K::TabShelf).into_owned(), 242),
-            (Tab::Ask, i18n::tr(K::TabAsk).into_owned(), 318),
-        ];
+        if self.onboarding_step > 0 {
+            self.draw_onboarding_wizard(w, h);
+            return;
+        }
+        let tabs = self.visible_tabs();
         for (t, name, tx) in tabs {
             let active = self.tab == t;
             let hov = self.is_hover(tx, 10, 70, 24);
@@ -1125,6 +1444,9 @@ impl AppState {
         }
 
         // Quick Tools Dock (y = 244..272)
+        if !self.cfg.show_quick_dock {
+            return;
+        }
         let mic_lbl = if self.mic_muted { "Mic Off" } else { "Mic" };
         let tools: [(&str, bool, Color); 7] = [
             ("OCR", false, Color::rgb(203, 213, 225)),
@@ -2291,7 +2613,6 @@ impl AppState {
                 }
             }
         }
-
         if self.mode != NotchMode::Expanded {
             if right {
                 tray::show_menu(
@@ -2313,6 +2634,10 @@ impl AppState {
         }
 
         let w = self.cur_w.round() as i32;
+        if self.onboarding_step > 0 {
+            self.handle_onboarding_click(x, y);
+            return;
+        }
         if y < 38 {
             if x >= w - 36 {
                 self.set_mode(NotchMode::Collapsed);
@@ -2322,19 +2647,11 @@ impl AppState {
                 settings::open(self.hwnd.0 as usize, self.cfg.clone());
                 return;
             }
-            let next_tab = if (14..=84).contains(&x) {
-                Some(Tab::Media)
-            } else if (90..=160).contains(&x) {
-                Some(Tab::Focus)
-            } else if (166..=236).contains(&x) {
-                Some(Tab::Water)
-            } else if (242..=312).contains(&x) {
-                Some(Tab::Shelf)
-            } else if (318..=388).contains(&x) {
-                Some(Tab::Ask)
-            } else {
-                None
-            };
+            let next_tab = self
+                .visible_tabs()
+                .into_iter()
+                .find(|(_, _, tx)| (*tx..=*tx + 70).contains(&x))
+                .map(|(t, _, _)| t);
             if let Some(t) = next_tab {
                 self.tab = t;
                 self.todo_adding = false;
@@ -2348,7 +2665,7 @@ impl AppState {
         }
 
         // Quick Tools Dock (y = 244..272)
-        if (244..=272).contains(&y) {
+        if self.cfg.show_quick_dock && (244..=272).contains(&y) {
             for i in 0..7 {
                 let tx = 16 + i * 63;
                 if (tx..=tx + 58).contains(&x) {
@@ -2918,8 +3235,55 @@ impl AppState {
             self.cfg.save();
             self.ask_input.clear();
             self.ask_cursor = 0;
-            self.ask_answer = "Gemini API key saved.".into();
+            self.ask_answer = "API key saved.".into();
             self.render();
+            return;
+        }
+        if let Some(prov) = q.strip_prefix("/provider ") {
+            let p = prov.trim().to_ascii_lowercase();
+            if matches!(p.as_str(), "gemini" | "openai" | "groq" | "openrouter" | "ollama") {
+                self.cfg.ai_provider = p.clone();
+                self.cfg.save();
+                self.ask_input.clear();
+                self.ask_cursor = 0;
+                self.ask_answer = format!(
+                    "AI provider set to {} (default: {}).",
+                    p,
+                    ai::default_model_for(&p)
+                );
+            } else {
+                self.ask_answer =
+                    "Providers: gemini, openai, groq, openrouter, ollama.".into();
+            }
+            self.render();
+            return;
+        }
+        if let Some(mdl) = q.strip_prefix("/model ") {
+            let m = mdl.trim();
+            self.cfg.ai_model = if m.eq_ignore_ascii_case("default") {
+                String::new()
+            } else {
+                m.to_string()
+            };
+            self.cfg.save();
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            self.ask_answer = if self.cfg.ai_model.is_empty() {
+                format!(
+                    "Model reset to default ({}).",
+                    ai::default_model_for(&self.cfg.ai_provider)
+                )
+            } else {
+                format!("AI model set to {}.", self.cfg.ai_model)
+            };
+            self.render();
+            return;
+        }
+        if q.eq_ignore_ascii_case("/tour") {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            self.onboarding_step = 1;
+            self.set_mode(NotchMode::Expanded);
             return;
         }
         if let Some(res) = calc::eval_utility(&q) {
@@ -2952,7 +3316,7 @@ impl AppState {
             self.render();
             return;
         }
-        if !self.cfg.gemini_api_key.is_empty() {
+        if !ai::provider_requires_key(&self.cfg.ai_provider) || !self.cfg.gemini_api_key.is_empty() {
             let full_prompt = match self.ask_mode {
                 AskMode::Ask => q,
                 AskMode::Translate => format!(
@@ -2971,13 +3335,19 @@ impl AppState {
             self.ask_loading = true;
             self.ask_answer.clear();
             self.render();
-            ai::ask_gemini_async(
+            ai::ask_async(
                 self.hwnd.0 as usize,
-                self.cfg.gemini_api_key.clone(),
-                full_prompt,
+                ai::AiRequest {
+                    provider: self.cfg.ai_provider.clone(),
+                    api_key: self.cfg.gemini_api_key.clone(),
+                    model: self.cfg.ai_model.clone(),
+                    base_url: self.cfg.ai_base_url.clone(),
+                    prompt: full_prompt,
+                },
             );
         } else {
-            self.ask_answer = "No Gemini key set. Run /key YOUR_API_KEY or type /help.".into();
+            self.ask_answer =
+                "No API key set. Run /key YOUR_API_KEY, /provider ollama, or /help.".into();
             self.render();
         }
     }
@@ -3358,9 +3728,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let st = app();
             match wparam.0 as i32 {
                 HOTKEY_ASK => {
-                    st.tab = Tab::Ask;
+                    st.onboarding_step = 0;
+                    if st.cfg.show_ask {
+                        st.tab = Tab::Ask;
+                    } else {
+                        st.ensure_valid_tab();
+                    }
                     st.set_mode(NotchMode::Expanded);
-                    st.set_no_activate(false);
+                    st.set_no_activate(st.tab != Tab::Ask);
                     st.render();
                 }
                 HOTKEY_OCR => {
@@ -3529,7 +3904,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if st.mode == NotchMode::Collapsed && !st.show_collapsed_lyrics() {
                         st.render();
                     }
-                    if st.cfg.water_reminders {
+                    if st.cfg.show_water && st.cfg.water_reminders {
                         let (hh, _) = config::current_hm();
                         if st.cfg.is_in_water_active_hours(hh) {
                             if st.water_snooze_mins > 0 {
@@ -4384,7 +4759,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if let Some(new_cfg) = settings::take_updated_config() {
                 let st = app();
                 st.cfg = new_cfg;
+                st.cfg.ensure_at_least_one_tab();
+                st.ensure_valid_tab();
                 st.sync_monitor_dpi();
+                if st.mode == NotchMode::Expanded {
+                    st.set_mode(NotchMode::Expanded);
+                }
                 if !st.pomo_running {
                     st.set_pomo_phase(st.pomo_phase);
                 }
@@ -4636,6 +5016,7 @@ fn main() {
             mic_muted: audio::get_mic_muted(),
             todo_scroll: 0,
             last_foreign_hwnd: HWND(std::ptr::null_mut()),
+            onboarding_step: 0,
         });
         APP = Some(state);
 
@@ -4646,10 +5027,8 @@ fn main() {
         let _ = SetTimer(hwnd, TIMER_MINUTE, 60_000, None);
         let _ = SetTimer(hwnd, TIMER_CAPS, 350, None);
         if is_first_run {
-            app().show_hud(
-                HudKind::Toast,
-                Some(concat!("Notchi ", env!("CARGO_PKG_VERSION"), " • Click or Ctrl+Alt+Space").into()),
-            );
+            app().onboarding_step = 1;
+            app().set_mode(NotchMode::Expanded);
         }
 
         let hook = SetWinEventHook(
@@ -4672,6 +5051,26 @@ fn main() {
             let _ = UnhookWinEvent(hook);
         }
         OleUninitialize();
+    }
+}
+
+fn sample_album_art_rgb(art: &[u8]) -> Option<(u8, u8, u8)> {
+    let mut r_sum: u64 = 0;
+    let mut g_sum: u64 = 0;
+    let mut b_sum: u64 = 0;
+    let mut count: u64 = 0;
+    for px in art.chunks_exact(4).step_by(4) {
+        if px[3] > 32 {
+            b_sum += px[0] as u64;
+            g_sum += px[1] as u64;
+            r_sum += px[2] as u64;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(((r_sum / count) as u8, (g_sum / count) as u8, (b_sum / count) as u8))
     }
 }
 
@@ -4705,6 +5104,16 @@ mod tests {
         assert_eq!(clamp_to_monitors(&[m1, m2_offset], 1850, 10, 220, 32), (1700, 10));
         // Disconnected m2: stored position at x=2500 snaps cleanly back to m1
         assert_eq!(clamp_to_monitors(&[m1], 2500, 8, 220, 32), (1700, 8));
+    }
+
+    #[test]
+    fn album_art_sampler_extracts_average_tint() {
+        let mut bgra = Vec::with_capacity(16 * 4);
+        for _ in 0..16 {
+            bgra.extend_from_slice(&[200, 120, 40, 255]);
+        }
+        assert_eq!(sample_album_art_rgb(&bgra), Some((40, 120, 200)));
+        assert_eq!(sample_album_art_rgb(&[0, 0, 0, 0]), None);
     }
 
     #[test]
@@ -4835,6 +5244,7 @@ mod tests {
             mic_muted: false,
             todo_scroll: 0,
             last_foreign_hwnd: HWND(std::ptr::null_mut()),
+            onboarding_step: 0,
         };
 
         let out_dir = PathBuf::from("web").join("public").join("images");

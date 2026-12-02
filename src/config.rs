@@ -30,8 +30,18 @@ pub struct Config {
     pub hover_peek: bool,
     pub dnd_mode: bool,
     pub lang: String,
+    pub theme: String,
     pub monitor_idx: u8,
     pub gemini_api_key: String,
+    pub ai_provider: String,
+    pub ai_model: String,
+    pub ai_base_url: String,
+    pub show_media: bool,
+    pub show_focus: bool,
+    pub show_water: bool,
+    pub show_shelf: bool,
+    pub show_ask: bool,
+    pub show_quick_dock: bool,
     pub todos: Vec<(bool, String)>,
     pub pinned_clips: Vec<String>,
     pub saved_clips: Vec<String>,
@@ -78,8 +88,18 @@ impl Default for Config {
             hover_peek: false,
             dnd_mode: false,
             lang: "en".to_string(),
+            theme: "obsidian".to_string(),
             monitor_idx: 0,
             gemini_api_key: String::new(),
+            ai_provider: "gemini".to_string(),
+            ai_model: String::new(),
+            ai_base_url: String::new(),
+            show_media: true,
+            show_focus: true,
+            show_water: true,
+            show_shelf: true,
+            show_ask: true,
+            show_quick_dock: true,
             todos: Vec::new(),
             pinned_clips: Vec::new(),
             saved_clips: Vec::new(),
@@ -203,6 +223,25 @@ impl Config {
         }
     }
 
+    pub fn enabled_tab_count(&self) -> usize {
+        [
+            self.show_media,
+            self.show_focus,
+            self.show_water,
+            self.show_shelf,
+            self.show_ask,
+        ]
+        .into_iter()
+        .filter(|&v| v)
+        .count()
+    }
+
+    pub fn ensure_at_least_one_tab(&mut self) {
+        if self.enabled_tab_count() == 0 {
+            self.show_media = true;
+        }
+    }
+
     pub fn save(&self) {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -231,7 +270,7 @@ impl Config {
             esc_line(&self.notes)
         ));
         out.push_str(&format!(
-            "lyrics_enabled={}\nlyrics_offset_ms={}\nlyrics_lines={}\nopacity_pct={}\nfont_size_px={}\nwin_scale_pct={}\npos_offset_x={}\npos_offset_y={}\n",
+            "lyrics_enabled={}\nlyrics_offset_ms={}\nlyrics_lines={}\nopacity_pct={}\nfont_size_px={}\nwin_scale_pct={}\npos_offset_x={}\npos_offset_y={}\ntheme={}\nai_provider={}\nai_model={}\nai_base_url={}\n",
             if self.lyrics_enabled { "1" } else { "0" },
             self.lyrics_offset_ms,
             self.lyrics_lines,
@@ -239,7 +278,20 @@ impl Config {
             self.font_size_px,
             self.win_scale_pct,
             self.pos_offset_x,
-            self.pos_offset_y
+            self.pos_offset_y,
+            self.theme,
+            self.ai_provider,
+            self.ai_model,
+            self.ai_base_url
+        ));
+        out.push_str(&format!(
+            "show_media={}\nshow_focus={}\nshow_water={}\nshow_shelf={}\nshow_ask={}\nshow_quick_dock={}\n",
+            if self.show_media { "1" } else { "0" },
+            if self.show_focus { "1" } else { "0" },
+            if self.show_water { "1" } else { "0" },
+            if self.show_shelf { "1" } else { "0" },
+            if self.show_ask { "1" } else { "0" },
+            if self.show_quick_dock { "1" } else { "0" }
         ));
         out.push_str(&format!(
             "pomo_focus_min={}\npomo_short_min={}\npomo_long_min={}\nfocus_today_min={}\nfocus_today_sessions={}\nfocus_date={}\n",
@@ -320,6 +372,26 @@ impl Config {
                     "win_scale_pct" => cfg.win_scale_pct = v.parse().unwrap_or(100).clamp(75, 150),
                     "pos_offset_x" => cfg.pos_offset_x = v.parse().unwrap_or(0),
                     "pos_offset_y" => cfg.pos_offset_y = v.parse().unwrap_or(0),
+                    "theme" => {
+                        let t = v.to_ascii_lowercase();
+                        if matches!(t.as_str(), "obsidian" | "adaptive" | "midnight" | "graphite") {
+                            cfg.theme = t;
+                        }
+                    }
+                    "ai_provider" => {
+                        let p = v.to_ascii_lowercase();
+                        if matches!(p.as_str(), "gemini" | "openai" | "groq" | "openrouter" | "ollama") {
+                            cfg.ai_provider = p;
+                        }
+                    }
+                    "ai_model" => cfg.ai_model = v.to_string(),
+                    "ai_base_url" => cfg.ai_base_url = v.to_string(),
+                    "show_media" => cfg.show_media = v == "1" || v == "true",
+                    "show_focus" => cfg.show_focus = v == "1" || v == "true",
+                    "show_water" => cfg.show_water = v == "1" || v == "true",
+                    "show_shelf" => cfg.show_shelf = v == "1" || v == "true",
+                    "show_ask" => cfg.show_ask = v == "1" || v == "true",
+                    "show_quick_dock" => cfg.show_quick_dock = v == "1" || v == "true",
                     "pomo_focus_min" => cfg.pomo_focus_min = v.parse().unwrap_or(25).clamp(1, 90),
                     "pomo_short_min" => cfg.pomo_short_min = v.parse().unwrap_or(5).clamp(1, 30),
                     "pomo_long_min" => cfg.pomo_long_min = v.parse().unwrap_or(15).clamp(1, 60),
@@ -367,6 +439,7 @@ impl Config {
                 }
             }
         }
+        cfg.ensure_at_least_one_tab();
         cfg
     }
 }
@@ -440,6 +513,16 @@ mod tests {
     #[test]
     fn ini_roundtrip() {
         let mut cfg = Config {
+            theme: "adaptive".to_string(),
+            ai_provider: "ollama".to_string(),
+            ai_model: "llama3.2".to_string(),
+            ai_base_url: "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            show_media: true,
+            show_focus: false,
+            show_water: false,
+            show_shelf: true,
+            show_ask: true,
+            show_quick_dock: false,
             minimal_pill: true,
             hide_fullscreen: false,
             chimes_enabled: false,

@@ -36,6 +36,7 @@ enum Category {
     Pomodoro,
     Water,
     AskAi,
+    Modules,
     About,
 }
 
@@ -220,7 +221,7 @@ impl SettingsState {
 
     fn max_scroll(&self) -> i32 {
         match self.cat {
-            Category::General => 120,
+            Category::General => 180,
             _ => 0,
         }
     }
@@ -282,7 +283,8 @@ impl SettingsState {
             (Category::Pomodoro, "Pomodoro".to_string(), 134),
             (Category::Water, i18n::tr(K::SetWater).into_owned(), 172),
             (Category::AskAi, "Ask AI".to_string(), 210),
-            (Category::About, i18n::tr(K::SetGuide).into_owned(), 248),
+            (Category::Modules, "Modules".to_string(), 248),
+            (Category::About, i18n::tr(K::SetGuide).into_owned(), 286),
         ];
         for (c, lbl, cy) in cats {
             let act = self.cat == c;
@@ -318,6 +320,7 @@ impl SettingsState {
                 Category::Pomodoro => self.canvas.draw_icon_timer(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::Water => self.canvas.draw_icon_drop(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::AskAi => self.canvas.draw_icon_search(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::Modules => self.canvas.draw_icon_gear(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::About => self.canvas.draw_icon_folder(32.0, cy as f32 + 15.0, 11.0, ic),
             }
             self.canvas.draw_text(&lbl, 46, cy, 88, 30, ic, 1, false);
@@ -394,6 +397,18 @@ impl SettingsState {
                     &i18n::tr(K::SetResetPos),
                     &i18n::tr(K::SetResetPosSub),
                     "Reset",
+                );
+                let theme_lbl = match self.cfg.theme.as_str() {
+                    "adaptive" => "Adaptive",
+                    "midnight" => "Midnight",
+                    "graphite" => "Graphite",
+                    _ => "Obsidian",
+                };
+                self.draw_row_pill(
+                    520,
+                    "Notch Theme",
+                    "Adaptive tints from active album art",
+                    theme_lbl,
                 );
             }
             Category::Behavior => {
@@ -537,7 +552,22 @@ impl SettingsState {
                     .draw_text_centered(rlbl, 352, 342, 178, 30, rfg, 0);
             }
             Category::AskAi => {
-                let key_disp = if self.cfg.gemini_api_key.is_empty() {
+                let prov_lbl = match self.cfg.ai_provider.as_str() {
+                    "openai" => "OpenAI",
+                    "groq" => "Groq",
+                    "openrouter" => "OpenRouter",
+                    "ollama" => "Ollama",
+                    _ => "Gemini",
+                };
+                self.draw_row_pill(
+                    16,
+                    "AI Provider",
+                    &format!("Default model: {}", crate::ai::default_model_for(&self.cfg.ai_provider)),
+                    prov_lbl,
+                );
+                let key_disp = if !crate::ai::provider_requires_key(&self.cfg.ai_provider) {
+                    "Not required (Local)".to_string()
+                } else if self.cfg.gemini_api_key.is_empty() {
                     "Not set".to_string()
                 } else {
                     let k = &self.cfg.gemini_api_key;
@@ -547,11 +577,18 @@ impl SettingsState {
                         "Set".to_string()
                     }
                 };
-                self.draw_row_pill(16, "Gemini API Key", &key_disp, "Paste Key");
-                self.draw_row_pill(72, "Remove API Key", "Clear stored Gemini key", "Remove");
+                self.draw_row_pill(72, "API Key", &key_disp, "Paste Key");
+                let mdl_disp = if self.cfg.ai_model.is_empty() {
+                    format!("Default ({})", crate::ai::default_model_for(&self.cfg.ai_provider))
+                } else {
+                    self.cfg.ai_model.clone()
+                };
+                let mdl_btn = if self.cfg.ai_model.is_empty() { "Paste" } else { "Reset" };
+                self.draw_row_pill(128, "Custom Model", &mdl_disp, mdl_btn);
+                self.draw_row_pill(184, "Remove API Key", "Clear stored API key", "Remove");
                 self.canvas.fill_rounded_rect(
                     162.0,
-                    132.0,
+                    244.0,
                     368.0,
                     120.0,
                     10.0,
@@ -560,7 +597,7 @@ impl SettingsState {
                 self.canvas.draw_text(
                     "Smart Calc, Units, Currency & Commands",
                     176,
-                    140,
+                    252,
                     340,
                     20,
                     Color::rgb(241, 245, 249),
@@ -570,7 +607,7 @@ impl SettingsState {
                 self.canvas.draw_text(
                     "Try: 20% off 1,500,000  |  100 usd to idr  |  #38BDF8  |  ? rust",
                     176,
-                    164,
+                    276,
                     340,
                     20,
                     Color::rgb(125, 211, 252),
@@ -578,9 +615,9 @@ impl SettingsState {
                     false,
                 );
                 self.canvas.draw_text(
-                    "Slash: /shot  /ocr  /pick  /pin  /awake  /pass  /date  /help",
+                    "Slash: /shot  /ocr  /pick  /pin  /provider  /model  /tour  /help",
                     176,
-                    190,
+                    302,
                     340,
                     20,
                     Color::rgb(148, 163, 184),
@@ -588,11 +625,29 @@ impl SettingsState {
                     false,
                 );
                 self.canvas.draw_text(
-                    "AI Modes: Ask, Translate (ID/EN), Fix Grammar, Summarize",
+                    "AI: Gemini, OpenAI, Groq, OpenRouter & Local Ollama",
                     176,
-                    216,
+                    328,
                     340,
                     20,
+                    Color::rgb(148, 163, 184),
+                    0,
+                    false,
+                );
+            }
+            Category::Modules => {
+                self.draw_row_toggle(16, "Media & Synced Lyrics", "SMTC controls + lrclib.net", self.cfg.show_media);
+                self.draw_row_toggle(72, "Focus (Pomodoro, To-Do)", "Timer, Stopwatch, To-Do & Notes", self.cfg.show_focus);
+                self.draw_row_toggle(128, "Water Tracker", "Hydration log & reminders", self.cfg.show_water);
+                self.draw_row_toggle(184, "File Shelf & Clipboard", "Drag files + clipboard history", self.cfg.show_shelf);
+                self.draw_row_toggle(240, "Ask (Calc, Units, AI)", "Offline math, /commands & AI", self.cfg.show_ask);
+                self.draw_row_toggle(296, "Quick Tools Dock", "Bottom bar: OCR, Shot, Color, Mic", self.cfg.show_quick_dock);
+                self.canvas.draw_text(
+                    "At least one main tab stays enabled. Run /tour in Ask to reopen setup.",
+                    166,
+                    358,
+                    364,
+                    22,
                     Color::rgb(148, 163, 184),
                     0,
                     false,
@@ -725,6 +780,40 @@ impl SettingsState {
                         );
                     }
                 }
+                self.canvas.fill_rounded_rect(
+                    162.0,
+                    382.0,
+                    178.0,
+                    32.0,
+                    8.0,
+                    Color::rgba(255, 255, 255, if self.is_hover(162, 382, 178, 32) { 28 } else { 16 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Star on GitHub",
+                    162,
+                    382,
+                    178,
+                    32,
+                    Color::rgb(203, 213, 225),
+                    0,
+                );
+                self.canvas.fill_rounded_rect(
+                    352.0,
+                    382.0,
+                    178.0,
+                    32.0,
+                    8.0,
+                    Color::rgba(56, 189, 248, if self.is_hover(352, 382, 178, 32) { 60 } else { 42 }),
+                );
+                self.canvas.draw_text_centered(
+                    "Sponsor Notchi",
+                    352,
+                    382,
+                    178,
+                    32,
+                    Color::rgb(125, 211, 252),
+                    0,
+                );
             }
         }
     }
@@ -740,7 +829,8 @@ impl SettingsState {
                     || (134..=164).contains(&y)
                     || (172..=202).contains(&y)
                     || (210..=240).contains(&y)
-                    || (248..=278).contains(&y));
+                    || (248..=278).contains(&y)
+                    || (286..=316).contains(&y));
         }
         let sy = y + self.scroll_y;
         match self.cat {
@@ -754,7 +844,8 @@ impl SettingsState {
                         || (296..=344).contains(&sy)
                         || (352..=400).contains(&sy)
                         || (408..=456).contains(&sy)
-                        || (464..=512).contains(&sy))
+                        || (464..=512).contains(&sy)
+                        || (520..=568).contains(&sy))
             }
             Category::Behavior => {
                 (162..=530).contains(&x)
@@ -790,7 +881,19 @@ impl SettingsState {
             }
             Category::AskAi => {
                 (428..=530).contains(&x)
-                    && ((16..=64).contains(&sy) || (72..=120).contains(&sy))
+                    && ((16..=64).contains(&sy)
+                        || (72..=120).contains(&sy)
+                        || (128..=176).contains(&sy)
+                        || (184..=232).contains(&sy))
+            }
+            Category::Modules => {
+                (428..=530).contains(&x)
+                    && ((16..=64).contains(&sy)
+                        || (72..=120).contains(&sy)
+                        || (128..=176).contains(&sy)
+                        || (184..=232).contains(&sy)
+                        || (240..=288).contains(&sy)
+                        || (296..=344).contains(&sy))
             }
             Category::About => {
                 ((298..=330).contains(&sy)
@@ -801,6 +904,8 @@ impl SettingsState {
                         } else {
                             (162..=340).contains(&x)
                         }))
+                    || ((382..=414).contains(&sy)
+                        && ((162..=340).contains(&x) || (352..=530).contains(&x)))
             }
         }
     }
@@ -820,6 +925,8 @@ impl SettingsState {
             } else if (210..=240).contains(&y) {
                 Some(Category::AskAi)
             } else if (248..=278).contains(&y) {
+                Some(Category::Modules)
+            } else if (286..=316).contains(&y) {
                 Some(Category::About)
             } else {
                 None
@@ -892,6 +999,15 @@ impl SettingsState {
                 } else if (464..=512).contains(&y) {
                     self.cfg.pos_offset_x = 0;
                     self.cfg.pos_offset_y = 0;
+                    self.notify_parent(hwnd);
+                } else if (520..=568).contains(&y) {
+                    self.cfg.theme = match self.cfg.theme.as_str() {
+                        "obsidian" => "adaptive",
+                        "adaptive" => "midnight",
+                        "midnight" => "graphite",
+                        _ => "obsidian",
+                    }
+                    .to_string();
                     self.notify_parent(hwnd);
                 }
             }
@@ -1054,6 +1170,16 @@ impl SettingsState {
             }
             Category::AskAi => {
                 if (16..=64).contains(&y) && x >= 428 {
+                    self.cfg.ai_provider = match self.cfg.ai_provider.as_str() {
+                        "gemini" => "openai",
+                        "openai" => "groq",
+                        "groq" => "openrouter",
+                        "openrouter" => "ollama",
+                        _ => "gemini",
+                    }
+                    .to_string();
+                    self.notify_parent(hwnd);
+                } else if (72..=120).contains(&y) && x >= 428 {
                     if let Some(txt) = read_clipboard_text() {
                         let k = txt.trim().to_string();
                         if !k.is_empty() {
@@ -1061,8 +1187,50 @@ impl SettingsState {
                             self.notify_parent(hwnd);
                         }
                     }
-                } else if (72..=120).contains(&y) && x >= 428 {
+                } else if (128..=176).contains(&y) && x >= 428 {
+                    if !self.cfg.ai_model.is_empty() {
+                        self.cfg.ai_model.clear();
+                        self.notify_parent(hwnd);
+                    } else if let Some(txt) = read_clipboard_text() {
+                        let m = txt.trim().to_string();
+                        if !m.is_empty() {
+                            self.cfg.ai_model = m;
+                            self.notify_parent(hwnd);
+                        }
+                    }
+                } else if (184..=232).contains(&y) && x >= 428 {
                     self.cfg.gemini_api_key.clear();
+                    self.notify_parent(hwnd);
+                }
+            }
+            Category::Modules => {
+                if (16..=64).contains(&y) {
+                    if !self.cfg.show_media || self.cfg.enabled_tab_count() > 1 {
+                        self.cfg.show_media = !self.cfg.show_media;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (72..=120).contains(&y) {
+                    if !self.cfg.show_focus || self.cfg.enabled_tab_count() > 1 {
+                        self.cfg.show_focus = !self.cfg.show_focus;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (128..=176).contains(&y) {
+                    if !self.cfg.show_water || self.cfg.enabled_tab_count() > 1 {
+                        self.cfg.show_water = !self.cfg.show_water;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (184..=232).contains(&y) {
+                    if !self.cfg.show_shelf || self.cfg.enabled_tab_count() > 1 {
+                        self.cfg.show_shelf = !self.cfg.show_shelf;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (240..=288).contains(&y) {
+                    if !self.cfg.show_ask || self.cfg.enabled_tab_count() > 1 {
+                        self.cfg.show_ask = !self.cfg.show_ask;
+                        self.notify_parent(hwnd);
+                    }
+                } else if (296..=344).contains(&y) {
+                    self.cfg.show_quick_dock = !self.cfg.show_quick_dock;
                     self.notify_parent(hwnd);
                 }
             }
@@ -1093,6 +1261,12 @@ impl SettingsState {
                         }
                     } else if (162..=340).contains(&x) {
                         crate::updater::check_now_async(self.parent_hwnd);
+                    }
+                } else if (382..=414).contains(&y) {
+                    if (162..=340).contains(&x) {
+                        shell_open("https://github.com/muhcahyo2/notchi");
+                    } else if (352..=530).contains(&x) {
+                        shell_open("https://github.com/sponsors/muhcahyo2");
                     }
                 }
             }
@@ -1249,6 +1423,7 @@ unsafe extern "system" fn settings_wndproc(
                     Category::Pomodoro,
                     Category::Water,
                     Category::AskAi,
+                    Category::Modules,
                     Category::About,
                 ];
                 let cur = order.iter().position(|&c| c == st.cat).unwrap_or(0);
@@ -1256,7 +1431,7 @@ unsafe extern "system" fn settings_wndproc(
                     Some(order[(cur + 1) % order.len()])
                 } else if vk == VK_UP.0 {
                     Some(order[(cur + order.len() - 1) % order.len()])
-                } else if (b'1' as u16..=b'7' as u16).contains(&vk) {
+                } else if (b'1' as u16..=b'8' as u16).contains(&vk) {
                     Some(order[(vk - b'1' as u16) as usize])
                 } else {
                     None
