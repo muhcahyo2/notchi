@@ -65,6 +65,29 @@ pub fn eval_utility(input: &str) -> Option<String> {
     if lower == "/uuid" {
         return Some(gen_uuid_v4());
     }
+    if lower == "/pass" {
+        return Some(gen_password(16));
+    }
+    if let Some(arg) = lower.strip_prefix("/pass ") {
+        let len = arg.trim().parse::<usize>().ok()?.clamp(8, 64);
+        return Some(gen_password(len));
+    }
+    if lower == "/date" {
+        return Some(current_date_info());
+    }
+    if let Some(arg) = lower.strip_prefix("/days ") {
+        let (y, m, d) = local_ymd();
+        return days_between_ymd(y, m, d, arg.trim());
+    }
+    if let Some(arg) = t.strip_prefix("/upper ").or_else(|| t.strip_prefix("/UPPER ")) {
+        return Some(arg.to_uppercase());
+    }
+    if let Some(arg) = t.strip_prefix("/lower ").or_else(|| t.strip_prefix("/LOWER ")) {
+        return Some(arg.to_lowercase());
+    }
+    if let Some(arg) = t.strip_prefix("/title ").or_else(|| t.strip_prefix("/TITLE ")) {
+        return Some(to_title_case(arg));
+    }
     if let Some(arg) = t.strip_prefix("/b64d ").or_else(|| t.strip_prefix("/B64D ")) {
         return base64_decode(arg.trim()).and_then(|b| String::from_utf8(b).ok());
     }
@@ -94,6 +117,254 @@ pub fn eval_utility(input: &str) -> Option<String> {
         return Some(format!("{} chars | {} words | {} bytes", chars, words, bytes));
     }
     None
+}
+
+pub fn eval_utility_preview(input: &str) -> Option<String> {
+    let t = input.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower == "/uuid" || lower == "/pass" || lower.starts_with("/pass ") {
+        return Some("Press Enter to generate & copy".to_string());
+    }
+    eval_utility(input)
+}
+
+pub fn parse_duration_mins(arg: &str) -> Option<u32> {
+    let s = arg.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    let (num_s, mult) = if let Some(n) = s.strip_suffix('h') {
+        (n.trim(), 60u32)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n.trim(), 1u32)
+    } else {
+        (s.as_str(), 1u32)
+    };
+    let v: u32 = num_s.parse().ok()?;
+    if v == 0 {
+        return None;
+    }
+    Some(v.saturating_mul(mult).clamp(1, 1440))
+}
+
+pub fn parse_web_action(input: &str) -> Option<(String, String)> {
+    let t = input.trim();
+    let lower = t.to_ascii_lowercase();
+    if (lower.starts_with("https://") || lower.starts_with("http://")) && !t.contains(' ') {
+        return Some(("Open URL".to_string(), t.to_string()));
+    }
+    if let Some(q) = t.strip_prefix("? ") {
+        let q = q.trim();
+        if !q.is_empty() {
+            return Some((
+                "Google Search".to_string(),
+                format!("https://www.google.com/search?q={}", percent_encode(q)),
+            ));
+        }
+    }
+    if let Some(q) = t.strip_prefix("g ").or_else(|| t.strip_prefix("G ")) {
+        let q = q.trim();
+        if !q.is_empty() {
+            return Some((
+                "Google Search".to_string(),
+                format!("https://www.google.com/search?q={}", percent_encode(q)),
+            ));
+        }
+    }
+    if let Some(q) = t.strip_prefix("yt ").or_else(|| t.strip_prefix("YT ")) {
+        let q = q.trim();
+        if !q.is_empty() {
+            return Some((
+                "YouTube Search".to_string(),
+                format!(
+                    "https://www.youtube.com/results?search_query={}",
+                    percent_encode(q)
+                ),
+            ));
+        }
+    }
+    None
+}
+
+pub fn suggest_commands(input: &str) -> Option<String> {
+    let t = input.trim();
+    if !t.starts_with('/') {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    const CMDS: &[(&str, &str)] = &[
+        ("/ocr", "Screen OCR snip"),
+        ("/shot", "Screenshot snip (copy + Shelf)"),
+        ("/pick", "Color Picker (#HEX)"),
+        ("/pin", "Pin active window on top"),
+        ("/awake [30m]", "Keep Awake (Caffeine)"),
+        ("/pass [16]", "Generate strong password"),
+        ("/timer 10m", "Quick countdown timer"),
+        ("/pomo 25", "Start Pomodoro focus"),
+        ("/water", "Log water intake"),
+        ("/mic", "Toggle microphone mute"),
+        ("/audio", "Switch audio output"),
+        ("/dnd", "Toggle Do Not Disturb"),
+        ("/lock", "Lock Windows PC"),
+        ("/date", "Today's date & day of year"),
+        ("/days YYYY-MM-DD", "Days until/since date"),
+        ("/uuid", "Generate UUID v4"),
+        ("/b64 <txt>", "Base64 encode (/b64d decode)"),
+        ("/time [unix]", "Unix timestamp <-> UTC"),
+        ("/len <txt>", "Count chars, words, bytes"),
+        ("/upper /lower /title", "Convert text case"),
+        ("/clear", "Clear Shelf & Clipboard"),
+        ("/settings", "Open Settings"),
+        ("/key <KEY>", "Set Gemini API key"),
+    ];
+    let show_all = lower == "/" || lower == "/help" || lower == "/?";
+    let tok = lower.split_whitespace().next().unwrap_or("/");
+    let mut lines = Vec::new();
+    for &(cmd, desc) in CMDS {
+        if show_all || cmd.starts_with(tok) {
+            lines.push(format!("{}: {}", cmd, desc));
+            if lines.len() >= 6 {
+                break;
+            }
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn to_title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut new_word = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            new_word = true;
+            out.push(ch);
+        } else if new_word {
+            for uc in ch.to_uppercase() {
+                out.push(uc);
+            }
+            new_word = false;
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+fn random_bytes(buf: &mut [u8]) {
+    let ok = unsafe {
+        windows::Win32::Security::Cryptography::BCryptGenRandom(
+            None,
+            buf,
+            windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+        .is_ok()
+    };
+    if !ok {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for (i, byte) in buf.iter_mut().enumerate() {
+            *byte = ((nanos >> ((i % 16) * 8)) as u8).wrapping_add((i as u8).wrapping_mul(37));
+        }
+    }
+}
+
+fn gen_password(len: usize) -> String {
+    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+    const DIGIT: &[u8] = b"23456789";
+    const SYM: &[u8] = b"!@#$%^&*-_+";
+    const ALL: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_+";
+
+    let len = len.clamp(8, 64);
+    let mut rnd = vec![0u8; len * 2];
+    random_bytes(&mut rnd);
+
+    let mut chars = Vec::with_capacity(len);
+    chars.push(UPPER[rnd[0] as usize % UPPER.len()] as char);
+    chars.push(LOWER[rnd[1] as usize % LOWER.len()] as char);
+    chars.push(DIGIT[rnd[2] as usize % DIGIT.len()] as char);
+    chars.push(SYM[rnd[3] as usize % SYM.len()] as char);
+    for i in 4..len {
+        chars.push(ALL[rnd[i] as usize % ALL.len()] as char);
+    }
+    for i in (1..len).rev() {
+        let j = rnd[len + i] as usize % (i + 1);
+        chars.swap(i, j);
+    }
+    chars.into_iter().collect()
+}
+
+fn local_ymd() -> (i32, u32, u32) {
+    unsafe {
+        let st = windows::Win32::System::SystemInformation::GetLocalTime();
+        (st.wYear as i32, st.wMonth as u32, st.wDay as u32)
+    }
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = m as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn current_date_info() -> String {
+    let (y, m, d) = local_ymd();
+    let days = days_from_civil(y, m, d);
+    let jan1 = days_from_civil(y, 1, 1);
+    let doy = days - jan1 + 1;
+    let wd_idx = (days + 4).rem_euclid(7) as usize;
+    const WDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    format!("{}, {:04}-{:02}-{:02} (Day {})", WDAYS[wd_idx], y, m, d, doy)
+}
+
+pub fn days_between_ymd(from_y: i32, from_m: u32, from_d: u32, to_str: &str) -> Option<String> {
+    let mut parts = to_str.trim().split('-');
+    let ty: i32 = parts.next()?.parse().ok()?;
+    let tm: u32 = parts.next()?.parse().ok()?;
+    let td: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&tm) || !(1..=31).contains(&td) {
+        return None;
+    }
+    let d1 = days_from_civil(from_y, from_m, from_d);
+    let d2 = days_from_civil(ty, tm, td);
+    let diff = d2 - d1;
+    Some(if diff == 0 {
+        "Today!".to_string()
+    } else if diff == 1 {
+        "1 day left".to_string()
+    } else if diff > 1 {
+        format!("{} days left", diff)
+    } else if diff == -1 {
+        "1 day ago".to_string()
+    } else {
+        format!("{} days ago", -diff)
+    })
 }
 
 fn gen_uuid_v4() -> String {
@@ -193,11 +464,85 @@ fn format_unix_utc(secs: i64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", yr, m, d, hh, mm, ss)
 }
 
+fn strip_thousand_commas(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b','
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn eval_hex_color(s: &str) -> Option<String> {
+    let hex = s.strip_prefix('#')?;
+    let (r, g, b) = if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+        (r, g, b)
+    } else if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        (r, g, b)
+    } else {
+        return None;
+    };
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    let (h, sat) = if (max - min).abs() < 1e-9 {
+        (0.0, 0.0)
+    } else {
+        let d = max - min;
+        let s_val = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+        let mut h_val = if (max - rf).abs() < 1e-9 {
+            (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+        } else if (max - gf).abs() < 1e-9 {
+            (bf - rf) / d + 2.0
+        } else {
+            (rf - gf) / d + 4.0
+        };
+        h_val /= 6.0;
+        (h_val * 360.0, s_val * 100.0)
+    };
+    Some(format!(
+        "rgb({}, {}, {}) | hsl({}, {}%, {}%)",
+        r,
+        g,
+        b,
+        h.round() as i32,
+        sat.round() as i32,
+        (l * 100.0).round() as i32
+    ))
+}
+
 pub fn eval_ext(input: &str, hwnd_raw: usize) -> Option<EvalOutcome> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
+    let raw_trimmed = input.trim();
+    if raw_trimmed.is_empty() {
         return None;
     }
+    if let Some(hex_info) = eval_hex_color(raw_trimmed) {
+        return Some(EvalOutcome::Ready(hex_info));
+    }
+
+    let cleaned = strip_thousand_commas(raw_trimmed);
+    let trimmed = cleaned.trim();
     let lower = trimmed.to_ascii_lowercase();
 
     // 1) "X% of Y"
@@ -216,6 +561,35 @@ pub fn eval_ext(input: &str, hwnd_raw: usize) -> Option<EvalOutcome> {
         let f_str = format_num(final_p)?;
         let s_str = format_num(save)?;
         return Some(EvalOutcome::Ready(format!("{} (save {})", f_str, s_str)));
+    }
+
+    // 2b) "X% tip Y"
+    if let Some(idx) = lower.find("% tip ") {
+        let pct = trimmed[..idx].trim().parse::<f64>().ok()?;
+        let bill = trimmed[idx + 6..].trim().parse::<f64>().ok()?;
+        let tip = (pct / 100.0) * bill;
+        let total = bill + tip;
+        let t_str = format_num(total)?;
+        let tip_str = format_num(tip)?;
+        return Some(EvalOutcome::Ready(format!("{} (tip {})", t_str, tip_str)));
+    }
+
+    // 2c) "split <total> / <people>" or "split <total> <people>"
+    if let Some(rest) = lower.strip_prefix("split ") {
+        let rest = rest.trim();
+        let (a, b) = if let Some((l, r)) = rest.split_once('/') {
+            (l.trim(), r.trim())
+        } else {
+            let mut parts = rest.split_whitespace();
+            (parts.next()?, parts.next()?)
+        };
+        let total = a.parse::<f64>().ok()?;
+        let people = b.parse::<f64>().ok()?;
+        if people > 0.0 {
+            let each = format_num(total / people)?;
+            return Some(EvalOutcome::Ready(format!("{} each", each)));
+        }
+        return None;
     }
 
     // 3) Unit or Currency conversion: "<num> <from> to/in <to>" or "<num><from> to <to>"
@@ -392,6 +766,53 @@ fn convert_unit(val: f64, from: &str, to: &str) -> Option<String> {
         }
     };
     if let (Some((f1, _)), Some((f2, sym))) = (time_factor(from), time_factor(to)) {
+        return format_num(val * f1 / f2).map(|s| format!("{} {}", s, sym));
+    }
+
+    // Volume (base: ml)
+    let vol_factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "ml" => Some((1.0, "ml")),
+            "l" | "liter" | "liters" => Some((1000.0, "L")),
+            "tsp" => Some((4.92892, "tsp")),
+            "tbsp" => Some((14.7868, "tbsp")),
+            "cup" | "cups" => Some((240.0, "cups")),
+            "floz" => Some((29.5735, "fl oz")),
+            "gal" | "gallon" | "gallons" => Some((3785.41, "gal")),
+            _ => None,
+        }
+    };
+    if let (Some((f1, _)), Some((f2, sym))) = (vol_factor(from), vol_factor(to)) {
+        return format_num(val * f1 / f2).map(|s| format!("{} {}", s, sym));
+    }
+
+    // Speed (base: m/s)
+    let spd_factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "ms" | "m/s" => Some((1.0, "m/s")),
+            "kmh" | "kph" => Some((1.0 / 3.6, "km/h")),
+            "mph" => Some((0.44704, "mph")),
+            "knot" | "knots" => Some((0.514444, "knots")),
+            _ => None,
+        }
+    };
+    if let (Some((f1, _)), Some((f2, sym))) = (spd_factor(from), spd_factor(to)) {
+        return format_num(val * f1 / f2).map(|s| format!("{} {}", s, sym));
+    }
+
+    // Area (base: m2)
+    let area_factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "cm2" => Some((0.0001, "cm²")),
+            "m2" | "sqm" => Some((1.0, "m²")),
+            "km2" | "sqkm" => Some((1_000_000.0, "km²")),
+            "ft2" | "sqft" => Some((0.092903, "ft²")),
+            "ha" | "hectare" | "hectares" => Some((10_000.0, "ha")),
+            "acre" | "acres" => Some((4046.86, "acres")),
+            _ => None,
+        }
+    };
+    if let (Some((f1, _)), Some((f2, sym))) = (area_factor(from), area_factor(to)) {
         return format_num(val * f1 / f2).map(|s| format!("{} {}", s, sym));
     }
 
@@ -749,5 +1170,55 @@ mod tests {
             eval_utility("/len hello world").as_deref(),
             Some("11 chars | 2 words | 11 bytes")
         );
+    }
+
+    #[test]
+    fn v1_everyday_ask_utilities() {
+        assert_eq!(eval("1,000 + 2,500"), Some("3500".into()));
+        assert_eq!(eval("20% off 1,500,000"), Some("1200000 (save 300000)".into()));
+        assert_eq!(eval("15% tip 200"), Some("230 (tip 30)".into()));
+        assert_eq!(eval("split 150000 / 3"), Some("50000 each".into()));
+        assert_eq!(eval("split 100 4"), Some("25 each".into()));
+        assert_eq!(
+            eval("#38BDF8"),
+            Some("rgb(56, 189, 248) | hsl(198, 93%, 60%)".into())
+        );
+
+        assert_eq!(eval("1 l to ml"), Some("1000 ml".into()));
+        assert_eq!(eval("100 kmh to mph"), Some("62.1371 mph".into()));
+        assert_eq!(eval("2 ha to m2"), Some("20000 m²".into()));
+
+        let pw = eval_utility("/pass 20").unwrap();
+        assert_eq!(pw.len(), 20);
+        assert!(pw.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(pw.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(pw.chars().any(|c| c.is_ascii_digit()));
+        assert!(pw.chars().any(|c| "!@#$%^&*-_+".contains(c)));
+
+        assert_eq!(days_between_ymd(2026, 12, 2, "2026-12-31").as_deref(), Some("29 days left"));
+        assert_eq!(days_between_ymd(2026, 12, 2, "2026-12-02").as_deref(), Some("Today!"));
+        assert_eq!(days_between_ymd(2026, 12, 2, "2026-11-27").as_deref(), Some("5 days ago"));
+
+        assert_eq!(eval_utility("/upper hello").as_deref(), Some("HELLO"));
+        assert_eq!(eval_utility("/lower HeLLo").as_deref(), Some("hello"));
+        assert_eq!(eval_utility("/title hello world").as_deref(), Some("Hello World"));
+
+        assert_eq!(
+            parse_web_action("? rust lang"),
+            Some(("Google Search".into(), "https://www.google.com/search?q=rust+lang".into()))
+        );
+        assert_eq!(
+            parse_web_action("yt lofi beats"),
+            Some(("YouTube Search".into(), "https://www.youtube.com/results?search_query=lofi+beats".into()))
+        );
+        assert_eq!(
+            parse_web_action("https://github.com/muhcahyo2/notchi"),
+            Some(("Open URL".into(), "https://github.com/muhcahyo2/notchi".into()))
+        );
+
+        assert!(suggest_commands("/").unwrap().contains("/ocr"));
+        assert!(suggest_commands("/pa").unwrap().contains("/pass"));
+        assert_eq!(parse_duration_mins("30m"), Some(30));
+        assert_eq!(parse_duration_mins("2h"), Some(120));
     }
 }

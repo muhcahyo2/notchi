@@ -526,28 +526,32 @@ impl Canvas {
         self.fill_rounded_rect(cx - w * 0.5, cy - h * 0.32, w, h * 0.78, 1.8, c);
     }
 
-    pub fn draw_icon_sparkle(&mut self, cx: f32, cy: f32, size: f32, c: Color) {
-        let s = self.scale;
-        let (cx, cy, size) = (cx * s, cy * s, size * s);
-        let r = size * 0.5;
-        let stride = self.main.w;
-        let mh = self.main.h;
-        let mw = self.main.w;
-        let buf = self.main.pixels_mut();
-        for py in ((cy - r).floor() as i32 - 1).max(0)..((cy + r).ceil() as i32 + 1).min(mh) {
-            let dy = (py as f32 + 0.5 - cy).abs() / r;
-            for px in ((cx - r).floor() as i32 - 1).max(0)..((cx + r).ceil() as i32 + 1).min(mw) {
-                let dx = (px as f32 + 0.5 - cx).abs() / r;
-                // 4-point star SDF approximation
-                let d = dx.powf(0.55) + dy.powf(0.55);
-                let cov = ((1.0 - d) * r * 1.4 + 0.5).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    let a = (cov * c.a as f32 + 0.5) as u8;
-                    let idx = ((py * stride + px) * 4) as usize;
-                    Self::blend_pixel(&mut buf[idx..idx + 4], c.r, c.g, c.b, a);
-                }
-            }
+    pub fn draw_icon_search(&mut self, cx: f32, cy: f32, size: f32, c: Color) {
+        self.draw_arc_ring(
+            cx - size * 0.12,
+            cy - size * 0.12,
+            size * 0.28,
+            1.6,
+            1.0,
+            c,
+            c,
+        );
+        for i in 0..5 {
+            let t = i as f32 / 4.0;
+            let x = cx + size * (0.10 + 0.30 * t);
+            let y = cy + size * (0.10 + 0.30 * t);
+            self.fill_circle(x, y, 0.9, c);
         }
+    }
+
+    pub fn draw_icon_download(&mut self, cx: f32, cy: f32, size: f32, c: Color) {
+        self.fill_rounded_rect(cx - 0.9, cy - size * 0.38, 1.8, size * 0.50, 0.9, c);
+        for i in 0..4 {
+            let f = i as f32;
+            self.fill_circle(cx - f * 0.9, cy + size * 0.12 - f * 0.85, 0.9, c);
+            self.fill_circle(cx + f * 0.9, cy + size * 0.12 - f * 0.85, 0.9, c);
+        }
+        self.fill_rounded_rect(cx - size * 0.38, cy + size * 0.28, size * 0.76, 1.8, 0.9, c);
     }
 
     pub fn draw_icon_speaker(&mut self, cx: f32, cy: f32, size: f32, muted: bool, c: Color) {

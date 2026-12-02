@@ -33,6 +33,7 @@ pub struct Config {
     pub monitor_idx: u8,
     pub gemini_api_key: String,
     pub todos: Vec<(bool, String)>,
+    pub pinned_clips: Vec<String>,
     pub saved_clips: Vec<String>,
     pub saved_shelf: Vec<String>,
     pub notes: String,
@@ -80,6 +81,7 @@ impl Default for Config {
             monitor_idx: 0,
             gemini_api_key: String::new(),
             todos: Vec::new(),
+            pinned_clips: Vec::new(),
             saved_clips: Vec::new(),
             saved_shelf: Vec::new(),
             notes: String::new(),
@@ -265,6 +267,9 @@ impl Config {
             let clean = text.replace(['\r', '\n'], " ");
             out.push_str(&format!("todo={}|{}\n", if *done { "1" } else { "0" }, clean));
         }
+        for clip in self.pinned_clips.iter().take(8) {
+            out.push_str(&format!("pinned_clip={}\n", esc_line(clip)));
+        }
         if self.remember_clipboard {
             for clip in self.saved_clips.iter().take(15) {
                 out.push_str(&format!("clip={}\n", esc_line(clip)));
@@ -338,6 +343,12 @@ impl Config {
                             if !title.is_empty() {
                                 cfg.todos.push((done, title));
                             }
+                        }
+                    }
+                    "pinned_clip" => {
+                        let u = unesc_line(v);
+                        if !u.is_empty() && cfg.pinned_clips.len() < 8 {
+                            cfg.pinned_clips.push(u);
                         }
                     }
                     "clip" => {
@@ -443,6 +454,7 @@ mod tests {
                 (false, "Buy coffee".to_string()),
                 (true, "Ship notchi".to_string()),
             ],
+            pinned_clips: vec!["pinned\nsecret".to_string()],
             saved_clips: vec!["line1\nline2".to_string()],
             saved_shelf: vec![r"C:\Temp\demo.txt".to_string()],
             notes: "Note line 1\nNote line 2".to_string(),

@@ -150,6 +150,24 @@ pub fn step_volume(delta_pct: i32) {
     }
 }
 
+/// Returns the current mute state of the default microphone.
+pub fn get_mic_muted() -> bool {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = (|| {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+            let ep = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?;
+            Some(ep.GetMute().ok()?.as_bool())
+        })();
+        if hr.is_ok() {
+            CoUninitialize();
+        }
+        res.unwrap_or(false)
+    }
+}
+
 /// Toggles default microphone mute state and returns the new `is_muted` state.
 pub fn toggle_mic_mute() -> Option<bool> {
     unsafe {

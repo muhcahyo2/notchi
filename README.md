@@ -2,9 +2,9 @@
 
 **Bahasa:** Indonesia | [English](README.en.md)
 
-**Living Notch untuk Windows** — aplikasi utilitas desktop ringan berbasis Rust dan Win32/WinRT native yang menghadirkan *interactive notch* di bagian atas layar untuk kontrol media, lirik tersinkron, fokus Pomodoro, pengingat minum, rak file & clipboard, OCR layar, color picker, kalkulator/konversi cepat, hingga asisten Gemini AI.
+**Living Notch untuk Windows**: aplikasi utilitas desktop ringan berbasis Rust dan Win32/WinRT native yang menghadirkan *interactive notch* di bagian atas layar untuk kontrol media, lirik tersinkron, fokus Pomodoro, pengingat minum, rak file & clipboard, OCR layar, color picker, kalkulator/konversi cepat, hingga asisten Gemini AI.
 
-- **Versi:** `0.7.20`
+- **Versi:** `1.0.0`
 - **Package / Binary:** `notchi` (`notchi.exe`)
 - **Platform:** Windows (Native Win32 + WinRT, tanpa WebView/framework GUI eksternal)
 
@@ -26,14 +26,15 @@
 - Pengingat minum berkala pada rentang jam aktif (`water_start_hour`–`water_end_hour`) dengan tombol cepat **Drank**, **Refilled**, dan **Snooze**.
 
 ### 4. Shelf (Rak File & Riwayat Clipboard)
-- **File Shelf:** Tarik file masuk ke notch untuk disimpan sementara (maksimal 16 item) dan tarik keluar langsung ke aplikasi lain melalui OLE drag-and-drop (`src/drag.rs`).
-- **Clipboard History:** Menyimpan hingga 15 riwayat teks terakhir secara real-time, dengan perlindungan privasi yang mengabaikan item rahasia dari password manager (`ExcludeClipboardContentFromMonitorProcessing` & `CanIncludeInClipboardHistory`).
+- **File Shelf:** Tarik file masuk ke notch untuk disimpan sementara (maksimal 16 item), otomatis menyimpan *screenshot* clipboard ke Shelf (dibersihkan otomatis saat dihapus/clear), dan tarik keluar langsung ke aplikasi lain melalui OLE drag-and-drop (`src/drag.rs`).
+- **Clipboard History & Pinned Clips:** Menyimpan hingga 15 riwayat teks terakhir secara real-time plus hingga **8 klip tersemat (`★`)** yang tetap tersimpan di `config.ini`, dengan perlindungan privasi yang mengabaikan item rahasia dari password manager (`ExcludeClipboardContentFromMonitorProcessing` & `CanIncludeInClipboardHistory`).
 
-### 5. Ask (Kalkulator, Konversi, Timer, Commands & Gemini AI)
+### 5. Ask (Kalkulator, Konversi, Timer, Utilitas & Gemini AI)
 Ketik langsung pada tab **Ask** lalu tekan `Enter` (klik kartu jawaban untuk menyalin):
-- **Kalkulator & Persentase (Offline):** Operasi `+`, `-`, `*`/`x`, `/`, `%`, `^`, tanda kurung, `X% of Y`, dan `X% off Y` (`src/calc.rs`).
-- **Konversi Satuan (Offline):** Suhu (`c`/`f`/`k`), panjang (`mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi`), berat (`mg`, `g`, `kg`, `oz`, `lbs`), data (`b`, `kb`, `mb`, `gb`, `tb`), dan waktu (`s`, `min`, `h`, `d`).
+- **Kalkulator, Persentase, Tip & Split Bill (Offline):** Operasi `+`, `-`, `*`/`x`, `/`, `%`, `^`, tanda kurung, pemisah ribuan (`1,500,000`), `X% of Y`, `X% off Y`, `X% tip Y`, dan `split <total> / <orang>` (`src/calc.rs`).
+- **Konversi Satuan & Warna (Offline):** Suhu (`c`/`f`/`k`), panjang (`mm`–`mi`), berat (`mg`–`lbs`), data (`b`–`tb`), waktu (`s`–`d`), volume (`ml`, `l`, `tsp`, `tbsp`, `cup`, `floz`, `gal`), kecepatan (`ms`, `kmh`, `mph`, `knot`), luas (`cm2`, `m2`, `km2`, `ft2`, `ha`, `acre`), serta inspeksi `#HEX` ke `rgb()` / `hsl()`.
 - **Konversi Mata Uang:** Mengambil kurs terkini melalui `open.er-api.com` (contoh: `100 usd to idr`).
+- **Quick Web Search & URL:** `? <query>` / `g <query>` (Google), `yt <query>` (YouTube), atau tempel URL `https://...`.
 - **Timer Cepat:** `timer 10m`, `/timer 45s stretch`, atau `remind 1h meeting`.
 - **Google Gemini AI (`gemini-2.5-flash`):** Mendukung mode **Ask**, **Translate** (ID/EN), **Grammar**, dan **Summarize** (`src/ai.rs`). Atur API key menggunakan perintah `/key <GEMINI_API_KEY>`.
 
@@ -41,19 +42,32 @@ Ketik langsung pada tab **Ask** lalu tekan `Enter` (klik kartu jawaban untuk men
 | Perintah | Fungsi |
 | --- | --- |
 | `/ocr` | Memulai snip OCR layar |
-| `/pick` | Memulai Color Picker (`#HEX`) |
+| `/shot` | Screenshot snip area layar (copy ke clipboard + Shelf) |
+| `/pick` | Memulai Color Picker (`#HEX` dengan preview langsung) |
+| `/pin` | Sematkan / lepas jendela aktif agar selalu di atas (*Always on Top*) |
+| `/awake [30m]` | Mengaktifkan / mematikan mode **Keep Awake (Caffeine)** |
+| `/pass [16]` | Membuat kata sandi acak kuat (CSPRNG, `8`–`64` karakter) |
+| `/mic` | Membisukan / mengaktifkan mikrofon |
+| `/audio` | Mengganti perangkat output audio aktif |
 | `/dnd` | Mengaktifkan / mematikan mode Do Not Disturb |
+| `/lock` | Mengunci PC Windows (`LockWorkStation`) |
 | `/water` | Mencatat minum air (+1 porsi) |
 | `/pomo <menit>` | Memulai timer Pomodoro fokus (`1`–`90` menit) |
 | `/timer <durasi> [label]` | Menjalankan quick timer (contoh: `/timer 45s stretch`) |
+| `/date` & `/days YYYY-MM-DD` | Info tanggal hari ini & hitung mundur hari |
+| `/uuid`, `/b64`, `/b64d`, `/time`, `/len` | Utilitas developer offline |
+| `/upper`, `/lower`, `/title` | Konversi huruf besar/kecil/judul |
 | `/key <API_KEY>` | Menyimpan Google Gemini API key |
 | `/clear` | Menghapus daftar file Shelf & riwayat Clipboard |
 | `/settings` | Membuka jendela Pengaturan |
+| `/help` | Menampilkan daftar perintah |
 
-### 6. HUD Live, OCR & Color Picker
-- **HUD Otomatis:** Menampilkan indikator langsung saat volume sistem berubah (`src/audio.rs`), perubahan status daya/baterai, serta notifikasi Pomodoro & Air Minum.
-- **Smart Screen OCR (`src/ocr.rs`):** Drag area layar untuk mengekstrak teks menggunakan `Windows.Media.Ocr.OcrEngine` dan langsung menyalinnya ke clipboard.
-- **Color Picker (`#HEX`):** Ambil warna piksel di mana saja pada layar dan salin kode `#HEX` ke clipboard.
+### 6. Quick Tools Dock, HUD Live, OCR & Screenshot
+- **Quick Tools Dock:** Baris tombol cepat di bagian bawah notch yang diperluas (**OCR**, **Shot**, **Color**, **Mic**, **Audio**, **Awake**, **DND**).
+- **HUD Otomatis & Indikator Privasi:** Menampilkan indikator langsung saat volume sistem berubah (`src/audio.rs`), Caps Lock ON/OFF, status daya/baterai, titik privasi mikrofon/kamera pada pill, serta notifikasi Pomodoro & Air Minum.
+- **Gestur Pill:** *Scroll* pada pill untuk mengatur volume, *Middle-click* untuk Play/Pause media, dan *Right-click* untuk membuka menu cepat.
+- **Smart Screen OCR & Screenshot Snip (`src/ocr.rs`):** Drag area layar untuk mengekstrak teks (`Windows.Media.Ocr.OcrEngine`) atau mengambil screenshot langsung ke clipboard & Shelf.
+- **Live Color Picker (`#HEX`):** Preview warna piksel secara langsung saat kursor bergerak, lalu klik untuk menyalin kode `#HEX`.
 
 ### 7. Kustomisasi, System Tray & Multi-Bahasa
 - Mendukung mode *Minimal Pill*, *Hover to Peek*, sembunyi otomatis saat aplikasi/game *fullscreen*, pengaturan transparansi (`40%`–`100%`), ukuran font, skala jendela (`75%`–`150%`), drag bebas lintas monitor (dengan penyesuaian DPI otomatis), pemilihan monitor di Settings, dan *Autostart with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
@@ -67,7 +81,10 @@ Ketik langsung pada tab **Ask** lalu tekan `Enter` (klik kartu jawaban untuk men
 | Shortcut | Aksi |
 | --- | --- |
 | `Ctrl + Alt + Space` | Membuka / fokus ke tab **Ask** |
+| `Ctrl + Alt + S` | Menjalankan **Screenshot Snip** |
 | `Ctrl + Alt + T` | Menjalankan **Smart Screen OCR** |
+| `Ctrl + Alt + P` | Sematkan / lepas jendela aktif (*Always on Top*) |
+| `Ctrl + Alt + M` | Bisukan / aktifkan mikrofon |
 
 ---
 

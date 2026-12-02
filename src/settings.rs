@@ -11,13 +11,16 @@ use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, Ope
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_UP,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, LoadCursorW, PostMessageW,
-    RegisterClassW, SetCursor, SetForegroundWindow, ShowWindow, CS_HREDRAW, CS_VREDRAW, IDC_ARROW,
-    IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_DESTROY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_PAINT, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics, LoadCursorW,
+    PostMessageW, RegisterClassW, SetCursor, SetForegroundWindow, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, IDC_ARROW, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 
 pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8007;
@@ -55,6 +58,14 @@ static mut SETTINGS_STATE: Option<Box<SettingsState>> = None;
 
 pub fn take_updated_config() -> Option<Config> {
     UPDATED_CFG.lock().ok().and_then(|mut g| g.take())
+}
+
+pub fn refresh() {
+    unsafe {
+        if !SETTINGS_HWND.0.is_null() {
+            let _ = InvalidateRect(SETTINGS_HWND, None, false);
+        }
+    }
 }
 
 pub fn open(parent_hwnd_raw: usize, cfg: Config) {
@@ -207,7 +218,15 @@ impl SettingsState {
         );
     }
 
+    fn max_scroll(&self) -> i32 {
+        match self.cat {
+            Category::General => 120,
+            _ => 0,
+        }
+    }
+
     fn draw_row_stepper(&mut self, y: i32, title: &str, val: &str) {
+        let y = y - self.scroll_y;
         self.canvas.fill_rounded_rect(
             162.0,
             y as f32,
@@ -298,7 +317,7 @@ impl SettingsState {
                 Category::Lyrics => self.canvas.draw_icon_note(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::Pomodoro => self.canvas.draw_icon_timer(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::Water => self.canvas.draw_icon_drop(32.0, cy as f32 + 15.0, 11.0, ic),
-                Category::AskAi => self.canvas.draw_icon_sparkle(32.0, cy as f32 + 15.0, 11.0, ic),
+                Category::AskAi => self.canvas.draw_icon_search(32.0, cy as f32 + 15.0, 11.0, ic),
                 Category::About => self.canvas.draw_icon_folder(32.0, cy as f32 + 15.0, 11.0, ic),
             }
             self.canvas.draw_text(&lbl, 46, cy, 88, 30, ic, 1, false);
@@ -310,7 +329,7 @@ impl SettingsState {
             logical_h - 34,
             110,
             20,
-            Color::rgb(100, 116, 139),
+            Color::rgb(148, 163, 184),
             0,
             false,
         );
@@ -369,6 +388,12 @@ impl SettingsState {
                     "Window Size",
                     "Scale overall notch dimensions",
                     &format!("{}%", self.cfg.win_scale_pct),
+                );
+                self.draw_row_pill(
+                    464,
+                    &i18n::tr(K::SetResetPos),
+                    &i18n::tr(K::SetResetPosSub),
+                    "Reset",
                 );
             }
             Category::Behavior => {
@@ -543,7 +568,7 @@ impl SettingsState {
                     false,
                 );
                 self.canvas.draw_text(
-                    "Try: 20% off 150000  |  100 usd to idr  |  72 f to c  |  timer 10m",
+                    "Try: 20% off 1,500,000  |  100 usd to idr  |  #38BDF8  |  ? rust",
                     176,
                     164,
                     340,
@@ -553,7 +578,7 @@ impl SettingsState {
                     false,
                 );
                 self.canvas.draw_text(
-                    "Slash: /ocr  /pick  /dnd  /water  /pomo 25  /clear  /settings",
+                    "Slash: /shot  /ocr  /pick  /pin  /awake  /pass  /date  /help",
                     176,
                     190,
                     340,
@@ -583,7 +608,7 @@ impl SettingsState {
                     Color::rgba(255, 255, 255, 10),
                 );
                 self.canvas.draw_text(
-                    concat!("Notchi ", env!("CARGO_PKG_VERSION"), " — Living Notch for Windows"),
+                    concat!("Notchi ", env!("CARGO_PKG_VERSION"), " | Living Notch for Windows"),
                     178,
                     28,
                     336,
@@ -593,12 +618,12 @@ impl SettingsState {
                     false,
                 );
                 let tips = [
-                    "• Click Notch: Media, Focus/Stopwatch/Notes, Water, Shelf",
+                    "• Click Notch: Quick Tools, Media, Focus, Water, Shelf, Ask",
                     "• Ctrl + Alt + Space: Ask AI, Calc, Currency & /commands",
-                    "• Ctrl + Alt + T: Smart Screen OCR  |  /pick: Color Picker",
-                    "• Shelf Drag-Out: Drag files from Shelf into any app",
-                    "• Media Seek: Click anywhere on the song progress bar",
-                    "• Safe Clipboard: Ignores password-manager secrets",
+                    "• Ctrl + Alt + S / T: Screenshot Snip / Smart Screen OCR",
+                    "• Ctrl + Alt + P / M: Pin Window on Top / Toggle Mic Mute",
+                    "• Shelf: Pin clips (★), drag files out, auto-save screenshots",
+                    "• Pill Gestures: Scroll = Volume, Middle-click = Play/Pause",
                     "• Custom Langs: Drop <code>.ini into langs\\ folder",
                 ];
                 for (i, line) in tips.iter().enumerate() {
@@ -667,18 +692,115 @@ impl SettingsState {
                         Color::rgb(167, 243, 208),
                         0,
                     );
-                } else if !self.status_note.is_empty() {
-                    self.canvas.draw_text(
-                        &self.status_note.clone(),
-                        166,
-                        342,
-                        360,
-                        22,
-                        Color::rgb(125, 211, 252),
-                        0,
-                        false,
+                } else {
+                    self.canvas.fill_rounded_rect(
+                        162.0,
+                        340.0,
+                        178.0,
+                        32.0,
+                        8.0,
+                        Color::rgba(255, 255, 255, if self.is_hover(162, 340, 178, 32) { 28 } else { 16 }),
                     );
+                    self.canvas.draw_text_centered(
+                        &i18n::tr(K::SetCheckUpdate),
+                        162,
+                        340,
+                        178,
+                        32,
+                        Color::rgb(203, 213, 225),
+                        0,
+                    );
+                    let note = crate::updater::get_status()
+                        .unwrap_or_else(|| self.status_note.clone());
+                    if !note.is_empty() {
+                        self.canvas.draw_text(
+                            &note,
+                            352,
+                            346,
+                            180,
+                            22,
+                            Color::rgb(125, 211, 252),
+                            0,
+                            false,
+                        );
+                    }
                 }
+            }
+        }
+    }
+
+    fn is_over_interactive(&self) -> bool {
+        let x = self.hover_x;
+        let y = self.hover_y;
+        if x < 152 {
+            return (18..=142).contains(&x)
+                && ((20..=50).contains(&y)
+                    || (58..=88).contains(&y)
+                    || (96..=126).contains(&y)
+                    || (134..=164).contains(&y)
+                    || (172..=202).contains(&y)
+                    || (210..=240).contains(&y)
+                    || (248..=278).contains(&y));
+        }
+        let sy = y + self.scroll_y;
+        match self.cat {
+            Category::General => {
+                (162..=530).contains(&x)
+                    && ((16..=64).contains(&sy)
+                        || (72..=120).contains(&sy)
+                        || (128..=176).contains(&sy)
+                        || (184..=232).contains(&sy)
+                        || (240..=288).contains(&sy)
+                        || (296..=344).contains(&sy)
+                        || (352..=400).contains(&sy)
+                        || (408..=456).contains(&sy)
+                        || (464..=512).contains(&sy))
+            }
+            Category::Behavior => {
+                (162..=530).contains(&x)
+                    && ((16..=64).contains(&sy)
+                        || (72..=120).contains(&sy)
+                        || (128..=176).contains(&sy)
+                        || (184..=232).contains(&sy)
+                        || (240..=288).contains(&sy))
+            }
+            Category::Lyrics => {
+                (162..=530).contains(&x)
+                    && ((16..=64).contains(&sy)
+                        || (72..=120).contains(&sy)
+                        || (128..=176).contains(&sy))
+            }
+            Category::Pomodoro => {
+                (((410..=436).contains(&x) || (492..=518).contains(&x))
+                    && ((16..=60).contains(&sy)
+                        || (68..=112).contains(&sy)
+                        || (120..=164).contains(&sy)))
+                    || ((172..=220).contains(&sy) && x >= 428 && x <= 530)
+            }
+            Category::Water => {
+                ((162..=530).contains(&x)
+                    && ((16..=64).contains(&sy)
+                        || (70..=118).contains(&sy)
+                        || (124..=172).contains(&sy)
+                        || (178..=226).contains(&sy)))
+                    || (((410..=436).contains(&x) || (492..=518).contains(&x))
+                        && ((232..=276).contains(&sy) || (284..=328).contains(&sy)))
+                    || ((342..=372).contains(&sy)
+                        && ((162..=340).contains(&x) || (352..=530).contains(&x)))
+            }
+            Category::AskAi => {
+                (428..=530).contains(&x)
+                    && ((16..=64).contains(&sy) || (72..=120).contains(&sy))
+            }
+            Category::About => {
+                ((298..=330).contains(&sy)
+                    && ((162..=340).contains(&x) || (352..=530).contains(&x)))
+                    || ((340..=372).contains(&sy)
+                        && (if crate::updater::get_pending().is_some() {
+                            (162..=530).contains(&x)
+                        } else {
+                            (162..=340).contains(&x)
+                        }))
             }
         }
     }
@@ -766,6 +888,10 @@ impl SettingsState {
                         130 => 150,
                         _ => 80,
                     };
+                    self.notify_parent(hwnd);
+                } else if (464..=512).contains(&y) {
+                    self.cfg.pos_offset_x = 0;
+                    self.cfg.pos_offset_y = 0;
                     self.notify_parent(hwnd);
                 }
             }
@@ -957,12 +1083,16 @@ impl SettingsState {
                         }
                     }
                 } else if (340..=372).contains(&y) && (162..=530).contains(&x) {
-                    if crate::updater::apply_staged_update(true) {
-                        unsafe {
-                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(
-                                HWND(self.parent_hwnd as *mut _),
-                            );
+                    if crate::updater::get_pending().is_some() {
+                        if crate::updater::apply_staged_update(true) {
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                                    HWND(self.parent_hwnd as *mut _),
+                                );
+                            }
                         }
+                    } else if (162..=340).contains(&x) {
+                        crate::updater::check_now_async(self.parent_hwnd);
                     }
                 }
             }
@@ -1066,7 +1196,7 @@ unsafe extern "system" fn settings_wndproc(
                 let s = st.canvas.scale.max(0.01);
                 st.hover_x = (px as f32 / s).round() as i32;
                 st.hover_y = (py as f32 / s).round() as i32;
-                let over_btn = st.hover_x < 152 || st.hover_y >= 16;
+                let over_btn = st.is_over_interactive();
                 let cur_id = if over_btn { IDC_HAND } else { IDC_ARROW };
                 if let Ok(hc) = LoadCursorW(None, cur_id) {
                     SetCursor(hc);
@@ -1099,8 +1229,44 @@ unsafe extern "system" fn settings_wndproc(
             let delta = ((wparam.0 >> 16) as i16) as i32;
             if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
                 let step = if delta < 0 { 36 } else { -36 };
-                st.scroll_y = (st.scroll_y + step).clamp(0, 180);
+                let max_s = st.max_scroll();
+                st.scroll_y = (st.scroll_y + step).clamp(0, max_s);
                 let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            if let Some(st) = (*std::ptr::addr_of_mut!(SETTINGS_STATE)).as_mut() {
+                let order = [
+                    Category::General,
+                    Category::Behavior,
+                    Category::Lyrics,
+                    Category::Pomodoro,
+                    Category::Water,
+                    Category::AskAi,
+                    Category::About,
+                ];
+                let cur = order.iter().position(|&c| c == st.cat).unwrap_or(0);
+                let next = if vk == VK_DOWN.0 {
+                    Some(order[(cur + 1) % order.len()])
+                } else if vk == VK_UP.0 {
+                    Some(order[(cur + order.len() - 1) % order.len()])
+                } else if (b'1' as u16..=b'7' as u16).contains(&vk) {
+                    Some(order[(vk - b'1' as u16) as usize])
+                } else {
+                    None
+                };
+                if let Some(c) = next {
+                    st.cat = c;
+                    st.scroll_y = 0;
+                    st.water_reset_confirm = false;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
             }
             LRESULT(0)
         }

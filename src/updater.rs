@@ -18,6 +18,7 @@ use windows::Win32::Security::Cryptography::{
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_UPDATE_READY: u32 = 0x800A;
+pub const WM_APP_UPDATE_STATUS: u32 = 0x800C;
 const GITHUB_REPO: &str = "muhcahyo2/notchi";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -27,11 +28,32 @@ pub struct UpdateInfo {
     pub staged_path: PathBuf,
 }
 
+enum CheckOutcome {
+    UpToDate,
+    Staged(UpdateInfo),
+    Failed,
+}
+
 static PENDING_UPDATE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 static CHECK_STARTED: Mutex<bool> = Mutex::new(false);
+static CHECK_BUSY: Mutex<bool> = Mutex::new(false);
+static UPDATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn get_pending() -> Option<UpdateInfo> {
     PENDING_UPDATE.lock().ok().and_then(|g| g.clone())
+}
+
+pub fn get_status() -> Option<String> {
+    UPDATE_STATUS.lock().ok().and_then(|g| g.clone())
+}
+
+fn set_status(hwnd_raw: usize, msg: String) {
+    if let Ok(mut g) = UPDATE_STATUS.lock() {
+        *g = Some(msg);
+    }
+    unsafe {
+        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_STATUS, None, None);
+    }
 }
 
 pub fn start_check(hwnd_raw: usize) {
@@ -44,13 +66,52 @@ pub fn start_check(hwnd_raw: usize) {
     std::thread::spawn(move || {
         // Delay briefly so startup UI & media listeners initialize first
         std::thread::sleep(std::time::Duration::from_secs(3));
-        if let Some(info) = check_and_stage() {
+        if let CheckOutcome::Staged(info) = check_and_stage() {
             if let Ok(mut g) = PENDING_UPDATE.lock() {
                 *g = Some(info);
             }
             unsafe {
                 let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_READY, None, None);
             }
+        }
+    });
+}
+
+pub fn check_now_async(hwnd_raw: usize) {
+    if get_pending().is_some() {
+        return;
+    }
+    if let Ok(mut busy) = CHECK_BUSY.lock() {
+        if *busy {
+            return;
+        }
+        *busy = true;
+    }
+    set_status(hwnd_raw, "Checking for updates...".to_string());
+    std::thread::spawn(move || {
+        match check_and_stage() {
+            CheckOutcome::Staged(info) => {
+                let ver = info.version.clone();
+                if let Ok(mut g) = PENDING_UPDATE.lock() {
+                    *g = Some(info);
+                }
+                set_status(hwnd_raw, format!("Update v{} ready!", ver));
+                unsafe {
+                    let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_READY, None, None);
+                }
+            }
+            CheckOutcome::UpToDate => {
+                set_status(
+                    hwnd_raw,
+                    format!("Up to date (v{})", env!("CARGO_PKG_VERSION")),
+                );
+            }
+            CheckOutcome::Failed => {
+                set_status(hwnd_raw, "Update check failed (offline)".to_string());
+            }
+        }
+        if let Ok(mut busy) = CHECK_BUSY.lock() {
+            *busy = false;
         }
     });
 }
@@ -62,41 +123,55 @@ fn update_dir() -> PathBuf {
     base.join("Notchi").join("update")
 }
 
-fn check_and_stage() -> Option<UpdateInfo> {
+fn check_and_stage() -> CheckOutcome {
     let api_url = format!(
         "https://api.github.com/repos/{}/releases/latest",
         GITHUB_REPO
     );
-    let body_bytes = http_get_https(&api_url, Some("Accept: application/vnd.github+json\r\n"))?;
+    let Some(body_bytes) = http_get_https(&api_url, Some("Accept: application/vnd.github+json\r\n")) else {
+        return CheckOutcome::Failed;
+    };
     let json = String::from_utf8_lossy(&body_bytes);
 
-    let (tag, exe_url, sha_url) = parse_latest_release(&json)?;
+    let Some((tag, exe_url, sha_url)) = parse_latest_release(&json) else {
+        return CheckOutcome::Failed;
+    };
     if !is_newer_version(env!("CARGO_PKG_VERSION"), &tag) {
-        return None;
+        return CheckOutcome::UpToDate;
     }
 
-    let exe_bytes = http_get_https(&exe_url, None)?;
+    let Some(exe_bytes) = http_get_https(&exe_url, None) else {
+        return CheckOutcome::Failed;
+    };
     if exe_bytes.len() < 100_000 || &exe_bytes[..2] != b"MZ" {
-        return None;
+        return CheckOutcome::Failed;
     }
 
     if let Some(s_url) = sha_url {
-        let sha_bytes = http_get_https(&s_url, None)?;
+        let Some(sha_bytes) = http_get_https(&s_url, None) else {
+            return CheckOutcome::Failed;
+        };
         let sha_text = String::from_utf8_lossy(&sha_bytes);
-        let expected = parse_sha256_for(&sha_text, "notchi.exe")?;
-        let actual = sha256_hex(&exe_bytes)?;
+        let Some(expected) = parse_sha256_for(&sha_text, "notchi.exe") else {
+            return CheckOutcome::Failed;
+        };
+        let Some(actual) = sha256_hex(&exe_bytes) else {
+            return CheckOutcome::Failed;
+        };
         if !actual.eq_ignore_ascii_case(&expected) {
-            return None;
+            return CheckOutcome::Failed;
         }
     }
 
     let dir = update_dir();
     let _ = std::fs::create_dir_all(&dir);
     let staged_path = dir.join("notchi.exe.staging");
-    std::fs::write(&staged_path, &exe_bytes).ok()?;
+    if std::fs::write(&staged_path, &exe_bytes).is_err() {
+        return CheckOutcome::Failed;
+    }
 
     let clean_ver = tag.trim().trim_start_matches(['v', 'V']).to_string();
-    Some(UpdateInfo {
+    CheckOutcome::Staged(UpdateInfo {
         version: clean_ver,
         staged_path,
     })
@@ -394,6 +469,8 @@ mod tests {
     fn semver_comparison_works() {
         assert!(is_newer_version("0.7.20", "v0.7.21"));
         assert!(is_newer_version("0.7.20", "0.8.0"));
+        assert!(is_newer_version("0.8.0", "v1.0.0"));
+        assert!(!is_newer_version("1.0.0", "v1.0.0"));
         assert!(!is_newer_version("0.7.20", "v0.7.20"));
         assert!(!is_newer_version("0.7.20", "v0.7.19"));
     }

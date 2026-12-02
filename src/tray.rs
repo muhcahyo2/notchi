@@ -29,6 +29,9 @@ pub const ID_TRAY_DND: usize = 1012;
 pub const ID_TRAY_LANG: usize = 1013;
 pub const ID_TRAY_AUDIO_OUT: usize = 1014;
 pub const ID_TRAY_MIC: usize = 1015;
+pub const ID_TRAY_SHOT: usize = 1016;
+pub const ID_TRAY_AWAKE: usize = 1017;
+pub const ID_TRAY_PIN: usize = 1018;
 
 pub fn create_tray_icon() -> HICON {
     let mut color_bits = [0u32; 16 * 16];
@@ -119,6 +122,7 @@ pub fn show_menu(
     opacity_pct: u8,
     water_on: bool,
     dnd_on: bool,
+    keep_awake: bool,
     minimal: bool,
     hide_fs: bool,
     autostart: bool,
@@ -141,10 +145,13 @@ pub fn show_menu(
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         add(ID_TRAY_ASK, &i18n::tr(K::TrayAsk), None);
         add(ID_TRAY_OCR, "Smart OCR (Ctrl+Alt+T)", None);
+        add(ID_TRAY_SHOT, &i18n::tr(K::TrayShot), None);
         add(ID_TRAY_PICK, &i18n::tr(K::TrayPicker), None);
-        add(ID_TRAY_MIC, "Toggle Mic Mute (Ctrl+Alt+M)", None);
-        add(ID_TRAY_AUDIO_OUT, "Switch Audio Output", None);
+        add(ID_TRAY_PIN, &i18n::tr(K::TrayPin), None);
+        add(ID_TRAY_MIC, &i18n::tr(K::TrayMic), None);
+        add(ID_TRAY_AUDIO_OUT, &i18n::tr(K::TrayAudioOut), None);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+        add(ID_TRAY_AWAKE, &i18n::tr(K::TrayAwake), Some(keep_awake));
         add(ID_TRAY_DND, &i18n::tr(K::TrayDnd), Some(dnd_on));
         add(ID_TRAY_LYRICS, "Synced Lyrics (LRCLIB)", Some(lyrics_on));
         add(

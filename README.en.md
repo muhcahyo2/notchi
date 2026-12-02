@@ -2,9 +2,9 @@
 
 **Language:** [Indonesia](README.md) | English
 
-**Living Notch for Windows** — a lightweight desktop utility built with Rust and native Win32/WinRT APIs that brings an interactive notch to the top of your screen for media controls, synced lyrics, Pomodoro focus timers, hydration reminders, a file & clipboard shelf, screen OCR, color picker, quick calculator/conversions, and Gemini AI.
+**Living Notch for Windows**: a lightweight desktop utility built with Rust and native Win32/WinRT APIs that brings an interactive notch to the top of your screen for media controls, synced lyrics, Pomodoro focus timers, hydration reminders, a file & clipboard shelf, screen OCR, color picker, quick calculator/conversions, and Gemini AI.
 
-- **Version:** `0.7.20`
+- **Version:** `1.0.0`
 - **Package / Binary:** `notchi` (`notchi.exe`)
 - **Platform:** Windows (Native Win32 + WinRT, no WebView or external GUI framework)
 
@@ -26,14 +26,15 @@
 - Periodic drinking reminders during active hours (`water_start_hour`–`water_end_hour`) with quick **Drank**, **Refilled**, and **Snooze** actions.
 
 ### 4. Shelf (File Drop & Clipboard History)
-- **File Shelf:** Drag and drop files onto the notch for quick staging (up to 16 items) and drag them directly out into any app via OLE drag-and-drop (`src/drag.rs`).
-- **Clipboard History:** Captures up to 15 recent text items in real time while respecting password manager privacy exclusion formats (`ExcludeClipboardContentFromMonitorProcessing` & `CanIncludeInClipboardHistory`).
+- **File Shelf:** Drag and drop files onto the notch for quick staging (up to 16 items), auto-captures clipboard screenshots onto the Shelf (auto-cleaned on remove/clear), and drag them directly out into any app via OLE drag-and-drop (`src/drag.rs`).
+- **Clipboard History & Pinned Clips:** Captures up to 15 recent text items in real time plus up to **8 pinned clips (`★`)** persisted in `config.ini`, while respecting password manager privacy exclusion formats (`ExcludeClipboardContentFromMonitorProcessing` & `CanIncludeInClipboardHistory`).
 
-### 5. Ask (Calculator, Conversions, Timers, Commands & Gemini AI)
+### 5. Ask (Calculator, Conversions, Timers, Utilities & Gemini AI)
 Type directly in the **Ask** tab and press `Enter` (click the answer card to copy):
-- **Calculator & Percentages (Offline):** Supports `+`, `-`, `*`/`x`, `/`, `%`, `^`, parentheses, `X% of Y`, and `X% off Y` (`src/calc.rs`).
-- **Unit Conversions (Offline):** Temperature (`c`/`f`/`k`), length (`mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi`), weight (`mg`, `g`, `kg`, `oz`, `lbs`), data (`b`, `kb`, `mb`, `gb`, `tb`), and time (`s`, `min`, `h`, `d`).
+- **Calculator, Percentages, Tip & Split Bill (Offline):** Supports `+`, `-`, `*`/`x`, `/`, `%`, `^`, parentheses, thousand separators (`1,500,000`), `X% of Y`, `X% off Y`, `X% tip Y`, and `split <total> / <people>` (`src/calc.rs`).
+- **Unit & Color Conversions (Offline):** Temperature (`c`/`f`/`k`), length (`mm`–`mi`), weight (`mg`–`lbs`), data (`b`–`tb`), time (`s`–`d`), volume (`ml`, `l`, `tsp`, `tbsp`, `cup`, `floz`, `gal`), speed (`ms`, `kmh`, `mph`, `knot`), area (`cm2`, `m2`, `km2`, `ft2`, `ha`, `acre`), and `#HEX` to `rgb()` / `hsl()`.
 - **Currency Conversion:** Fetches live exchange rates via `open.er-api.com` (e.g., `100 usd to idr`).
+- **Quick Web Search & URLs:** `? <query>` / `g <query>` (Google), `yt <query>` (YouTube), or paste any `https://...` URL.
 - **Quick Timers:** `timer 10m`, `/timer 45s stretch`, or `remind 1h meeting`.
 - **Google Gemini AI (`gemini-2.5-flash`):** Supports **Ask**, **Translate** (ID/EN), **Grammar**, and **Summarize** modes (`src/ai.rs`). Set your API key using `/key <GEMINI_API_KEY>`.
 
@@ -41,19 +42,32 @@ Type directly in the **Ask** tab and press `Enter` (click the answer card to cop
 | Command | Action |
 | --- | --- |
 | `/ocr` | Start screen OCR snip |
-| `/pick` | Start Color Picker (`#HEX`) |
+| `/shot` | Start Screenshot snip (copy to clipboard + Shelf) |
+| `/pick` | Start live Color Picker (`#HEX`) |
+| `/pin` | Toggle Always-on-Top for the active window |
+| `/awake [30m]` | Toggle **Keep Awake (Caffeine)** |
+| `/pass [16]` | Generate a strong CSPRNG password (`8`–`64` chars) |
+| `/mic` | Toggle default microphone mute |
+| `/audio` | Switch active audio output device |
 | `/dnd` | Toggle Do Not Disturb mode |
+| `/lock` | Lock Windows PC (`LockWorkStation`) |
 | `/water` | Log a water drink |
 | `/pomo <minutes>` | Start a Pomodoro focus timer (`1`–`90` minutes) |
 | `/timer <duration> [label]` | Start a quick timer (e.g., `/timer 45s stretch`) |
+| `/date` & `/days YYYY-MM-DD` | Today's date info & day countdown |
+| `/uuid`, `/b64`, `/b64d`, `/time`, `/len` | Offline developer utilities |
+| `/upper`, `/lower`, `/title` | Text case conversion |
 | `/key <API_KEY>` | Save Google Gemini API key |
 | `/clear` | Clear Shelf files & Clipboard history |
 | `/settings` | Open the Settings window |
+| `/help` | Show command cheat sheet |
 
-### 6. Live HUD, OCR & Color Picker
-- **Automatic HUD:** Shows live alerts for system volume changes (`src/audio.rs`), power/battery status changes, and Pomodoro & Water notifications.
-- **Smart Screen OCR (`src/ocr.rs`):** Drag over any region of the screen to extract text using `Windows.Media.Ocr.OcrEngine` and copy it straight to the clipboard.
-- **Color Picker (`#HEX`):** Pick any pixel color on screen and copy its `#HEX` value to the clipboard.
+### 6. Quick Tools Dock, Live HUD, OCR & Screenshot
+- **Quick Tools Dock:** One-click bottom bar in the expanded notch (**OCR**, **Shot**, **Color**, **Mic**, **Audio**, **Awake**, **DND**).
+- **Automatic HUD & Privacy Dots:** Shows live alerts for system volume changes (`src/audio.rs`), Caps Lock ON/OFF, power/battery status, mic/camera privacy indicator dots on the pill, and Pomodoro & Water notifications.
+- **Pill Gestures:** Scroll on the pill to adjust volume, middle-click to Play/Pause media, and right-click for the quick menu.
+- **Smart Screen OCR & Screenshot Snip (`src/ocr.rs`):** Drag over any screen region to extract text (`Windows.Media.Ocr.OcrEngine`) or capture a screenshot straight to clipboard & Shelf.
+- **Live Color Picker (`#HEX`):** Live pixel preview tooltip while hovering, click to copy `#HEX`.
 
 ### 7. Customization, System Tray & Multi-Language
 - Supports *Minimal Pill* mode, *Hover to Peek*, auto-hide during fullscreen apps/games, opacity (`40%`–`100%`), font size, window scale (`75%`–`150%`), free cross-monitor drag positioning (with automatic per-monitor DPI scaling), monitor selection in Settings, and *Start with Windows* (via Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
@@ -67,7 +81,10 @@ Type directly in the **Ask** tab and press `Enter` (click the answer card to cop
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl + Alt + Space` | Open / focus the **Ask** tab |
+| `Ctrl + Alt + S` | Launch **Screenshot Snip** |
 | `Ctrl + Alt + T` | Launch **Smart Screen OCR** |
+| `Ctrl + Alt + P` | Toggle Always-on-Top for active window |
+| `Ctrl + Alt + M` | Toggle default microphone mute |
 
 ---
 

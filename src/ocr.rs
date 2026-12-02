@@ -34,10 +34,18 @@ const CF_UNICODETEXT: u32 = 13;
 enum SnipMode {
     Ocr,
     Eyedropper,
+    Screenshot,
+}
+
+struct ScreenSnap {
+    w: i32,
+    h: i32,
+    bgra: Vec<u8>,
 }
 
 static TOAST_MSG: Mutex<Option<String>> = Mutex::new(None);
 static SHELF_IMG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+static EYEDROP_SNAP: Mutex<Option<ScreenSnap>> = Mutex::new(None);
 static mut SNIP_HWND: HWND = HWND(std::ptr::null_mut());
 static mut PARENT_HWND: usize = 0;
 static mut SNIP_MODE: SnipMode = SnipMode::Ocr;
@@ -68,6 +76,41 @@ pub fn start_eyedropper(parent_hwnd_raw: usize) {
     open_overlay(parent_hwnd_raw, SnipMode::Eyedropper);
 }
 
+pub fn start_screenshot(parent_hwnd_raw: usize) {
+    open_overlay(parent_hwnd_raw, SnipMode::Screenshot);
+}
+
+fn capture_screen_bgra(x: i32, y: i32, w: i32, h: i32) -> Vec<u8> {
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        if let Ok(hbmp) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem_dc, hbmp);
+            let _ = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
+            std::ptr::copy_nonoverlapping(bits as *const u8, pixels.as_mut_ptr(), pixels.len());
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbmp);
+        }
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+    }
+    pixels
+}
+
 fn open_overlay(parent_hwnd_raw: usize, mode: SnipMode) {
     unsafe {
         if !SNIP_HWND.0.is_null() {
@@ -79,6 +122,15 @@ fn open_overlay(parent_hwnd_raw: usize, mode: SnipMode) {
         VY = GetSystemMetrics(SM_YVIRTUALSCREEN);
         let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+        if mode == SnipMode::Eyedropper && vw > 0 && vh > 0 && (vw as i64 * vh as i64) <= 16_777_216 {
+            let bgra = capture_screen_bgra(VX, VY, vw, vh);
+            if let Ok(mut g) = EYEDROP_SNAP.lock() {
+                *g = Some(ScreenSnap { w: vw, h: vh, bgra });
+            }
+        } else if let Ok(mut g) = EYEDROP_SNAP.lock() {
+            *g = None;
+        }
 
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let cls: Vec<u16> = "NotchiSnipOverlay\0".encode_utf16().collect();
@@ -128,6 +180,9 @@ unsafe extern "system" fn snip_wndproc(
     match msg {
         WM_KEYDOWN => {
             if wparam.0 as u16 == VK_ESCAPE.0 {
+                if let Ok(mut g) = EYEDROP_SNAP.lock() {
+                    *g = None;
+                }
                 SNIP_HWND = HWND(std::ptr::null_mut());
                 let _ = DestroyWindow(hwnd);
             }
@@ -137,10 +192,25 @@ unsafe extern "system" fn snip_wndproc(
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if SNIP_MODE == SnipMode::Eyedropper {
+                let snap_rgb = EYEDROP_SNAP.lock().ok().and_then(|mut g| {
+                    let s = g.take()?;
+                    if x >= 0 && y >= 0 && x < s.w && y < s.h {
+                        let idx = ((y * s.w + x) * 4) as usize;
+                        Some((s.bgra[idx + 2], s.bgra[idx + 1], s.bgra[idx]))
+                    } else {
+                        None
+                    }
+                });
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 SNIP_HWND = HWND(std::ptr::null_mut());
                 let _ = DestroyWindow(hwnd);
-                pick_color_at(PARENT_HWND, x + VX, y + VY);
+                if let Some((r, g, b)) = snap_rgb {
+                    let hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
+                    copy_to_clipboard(&hex);
+                    set_toast(PARENT_HWND, format!("Color copied: {} ({},{},{})", hex, r, g, b));
+                } else {
+                    pick_color_at(PARENT_HWND, x + VX, y + VY);
+                }
                 return LRESULT(0);
             }
             START_PT = POINT { x, y };
@@ -150,7 +220,7 @@ unsafe extern "system" fn snip_wndproc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if DRAGGING {
+            if DRAGGING || SNIP_MODE == SnipMode::Eyedropper {
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 CUR_PT = POINT { x, y };
@@ -170,7 +240,11 @@ unsafe extern "system" fn snip_wndproc(
                 SNIP_HWND = HWND(std::ptr::null_mut());
                 let _ = DestroyWindow(hwnd);
                 if w >= 8 && h >= 8 {
-                    run_ocr_on_rect(PARENT_HWND, x0, y0, w, h);
+                    match SNIP_MODE {
+                        SnipMode::Ocr => run_ocr_on_rect(PARENT_HWND, x0, y0, w, h),
+                        SnipMode::Screenshot => run_screenshot_on_rect(PARENT_HWND, x0, y0, w, h),
+                        SnipMode::Eyedropper => {}
+                    }
                 }
             }
             LRESULT(0)
@@ -185,10 +259,10 @@ unsafe extern "system" fn snip_wndproc(
             let _ = DeleteObject(bg);
 
             // Instruction hint at top center of primary area
-            let hint = if SNIP_MODE == SnipMode::Eyedropper {
-                "Click any pixel to copy #HEX color  •  Esc to cancel"
-            } else {
-                "Drag area to copy text (OCR)  •  Esc to cancel"
+            let hint = match SNIP_MODE {
+                SnipMode::Eyedropper => "Click any pixel to copy #HEX color  •  Esc to cancel",
+                SnipMode::Screenshot => "Drag area to screenshot (copy + Shelf)  •  Esc to cancel",
+                SnipMode::Ocr => "Drag area to copy text (OCR)  •  Esc to cancel",
             };
             let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
             let font = CreateFontW(
@@ -226,8 +300,70 @@ unsafe extern "system" fn snip_wndproc(
             SelectObject(hdc, old_f);
             let _ = DeleteObject(font);
 
+            if SNIP_MODE == SnipMode::Eyedropper {
+                if let Ok(g) = EYEDROP_SNAP.lock() {
+                    if let Some(s) = g.as_ref() {
+                        if CUR_PT.x >= 0 && CUR_PT.y >= 0 && CUR_PT.x < s.w && CUR_PT.y < s.h {
+                            let idx = ((CUR_PT.y * s.w + CUR_PT.x) * 4) as usize;
+                            let r = s.bgra[idx + 2];
+                            let g_c = s.bgra[idx + 1];
+                            let b = s.bgra[idx];
+                            let box_w = 176;
+                            let box_h = 32;
+                            let bx = (CUR_PT.x + 18).min(rc.right - box_w - 8).max(8);
+                            let by = (CUR_PT.y + 18).min(rc.bottom - box_h - 8).max(8);
+                            let bg_br = CreateSolidBrush(COLORREF(0x00181410));
+                            let border_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00606060));
+                            let op = SelectObject(hdc, border_pen);
+                            let ob = SelectObject(hdc, bg_br);
+                            let _ = Rectangle(hdc, bx, by, bx + box_w, by + box_h);
+                            SelectObject(hdc, op);
+                            SelectObject(hdc, ob);
+                            let _ = DeleteObject(border_pen);
+                            let _ = DeleteObject(bg_br);
+
+                            let sw_rc = RECT {
+                                left: bx + 6,
+                                top: by + 6,
+                                right: bx + 26,
+                                bottom: by + 26,
+                            };
+                            let sw_br = CreateSolidBrush(COLORREF(
+                                (r as u32) | ((g_c as u32) << 8) | ((b as u32) << 16),
+                            ));
+                            FillRect(hdc, &sw_rc, sw_br);
+                            let _ = DeleteObject(sw_br);
+
+                            let lbl = format!("#{:02X}{:02X}{:02X}  {},{},{}", r, g_c, b, r, g_c, b);
+                            let mut wlbl: Vec<u16> = lbl.encode_utf16().collect();
+                            let old_f2 = SelectObject(hdc, font);
+                            SetBkMode(hdc, TRANSPARENT);
+                            SetTextColor(hdc, COLORREF(0x00FFFFFF));
+                            let mut lrc = RECT {
+                                left: bx + 32,
+                                top: by,
+                                right: bx + box_w - 6,
+                                bottom: by + box_h,
+                            };
+                            windows::Win32::Graphics::Gdi::DrawTextW(
+                                hdc,
+                                &mut wlbl,
+                                &mut lrc,
+                                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            );
+                            SelectObject(hdc, old_f2);
+                        }
+                    }
+                }
+            }
+
             if DRAGGING {
-                let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFAA33));
+                let pen_c = if SNIP_MODE == SnipMode::Screenshot {
+                    COLORREF(0x00F8BD38)
+                } else {
+                    COLORREF(0x00FFAA33)
+                };
+                let pen = CreatePen(PS_SOLID, 2, pen_c);
                 let brush = CreateSolidBrush(COLORREF(0x00222222));
                 let old_p = SelectObject(hdc, pen);
                 let old_b = SelectObject(hdc, brush);
@@ -264,34 +400,61 @@ fn pick_color_at(parent_raw: usize, x: i32, y: i32) {
     }
 }
 
-fn run_ocr_on_rect(parent_raw: usize, x: i32, y: i32, w: i32, h: i32) {
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
+fn run_screenshot_on_rect(parent_raw: usize, x: i32, y: i32, w: i32, h: i32) {
+    const CF_DIB: u32 = 8;
+    let pixels = capture_screen_bgra(x, y, w, h);
+    let hdr_sz = std::mem::size_of::<BITMAPINFOHEADER>();
+    let row_bytes = (w * 4) as usize;
+    let total_sz = hdr_sz + row_bytes * (h as usize);
+
+    let bih = BITMAPINFOHEADER {
+        biSize: hdr_sz as u32,
+        biWidth: w,
+        biHeight: h, // positive = bottom-up DIB for maximum clipboard compatibility
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: (row_bytes * (h as usize)) as u32,
+        ..Default::default()
+    };
+
     unsafe {
-        let screen_dc = GetDC(None);
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        if let Ok(hbmp) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            let old = SelectObject(mem_dc, hbmp);
-            let _ = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
-            std::ptr::copy_nonoverlapping(bits as *const u8, pixels.as_mut_ptr(), pixels.len());
-            SelectObject(mem_dc, old);
-            let _ = DeleteObject(hbmp);
+        if OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total_sz) {
+                let ptr = GlobalLock(hmem) as *mut u8;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(
+                        &bih as *const BITMAPINFOHEADER as *const u8,
+                        ptr,
+                        hdr_sz,
+                    );
+                    let dst_pixels = ptr.add(hdr_sz);
+                    for row in 0..h as usize {
+                        let src_row = (h as usize - 1) - row;
+                        let s_off = src_row * row_bytes;
+                        let d_off = row * row_bytes;
+                        std::ptr::copy_nonoverlapping(
+                            pixels.as_ptr().add(s_off),
+                            dst_pixels.add(d_off),
+                            row_bytes,
+                        );
+                        for col in 0..w as usize {
+                            *dst_pixels.add(d_off + col * 4 + 3) = 255;
+                        }
+                    }
+                    let _ = GlobalUnlock(hmem);
+                    let _ = SetClipboardData(CF_DIB, windows::Win32::Foundation::HANDLE(hmem.0));
+                }
+            }
+            let _ = CloseClipboard();
         }
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(None, screen_dc);
     }
+    set_toast(parent_raw, format!("Screenshot copied ({}x{})", w, h));
+}
+
+fn run_ocr_on_rect(parent_raw: usize, x: i32, y: i32, w: i32, h: i32) {
+    let mut pixels = capture_screen_bgra(x, y, w, h);
 
     for px in pixels.chunks_exact_mut(4) {
         px[3] = 255;

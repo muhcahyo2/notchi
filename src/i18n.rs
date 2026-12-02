@@ -88,10 +88,19 @@ pub enum K {
 
     TraySettings,
     TrayAsk,
+    TrayShot,
     TrayPicker,
+    TrayMic,
+    TrayAudioOut,
+    TrayAwake,
+    TrayPin,
     TrayDnd,
     TrayWater,
     TrayExit,
+
+    SetResetPos,
+    SetResetPosSub,
+    SetCheckUpdate,
 }
 
 const KEYS: &[(K, &str)] = &[
@@ -166,10 +175,18 @@ const KEYS: &[(K, &str)] = &[
     (K::SetWaterIntvSub, "set.interval_sub"),
     (K::TraySettings, "tray.settings"),
     (K::TrayAsk, "tray.ask"),
+    (K::TrayShot, "tray.shot"),
     (K::TrayPicker, "tray.picker"),
+    (K::TrayMic, "tray.mic"),
+    (K::TrayAudioOut, "tray.audio_out"),
+    (K::TrayAwake, "tray.awake"),
+    (K::TrayPin, "tray.pin"),
     (K::TrayDnd, "tray.dnd"),
     (K::TrayWater, "tray.water"),
     (K::TrayExit, "tray.exit"),
+    (K::SetResetPos, "set.reset_pos"),
+    (K::SetResetPosSub, "set.reset_pos_sub"),
+    (K::SetCheckUpdate, "set.check_update"),
 ];
 
 struct LangState {

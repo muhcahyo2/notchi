@@ -36,7 +36,11 @@ use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{
+    GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
+};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
 };
@@ -48,29 +52,31 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
     TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE,
-    VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+    VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, SHQueryUserNotificationState, ShellExecuteW,
     HDROP, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetMessageW,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
-    GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MB_ICONINFORMATION, MSG,
-    SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_CHAR, WM_CLIPBOARDUPDATE,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_POPUP,
-    WS_THICKFRAME,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetForegroundWindow,
+    GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextW, IsWindow,
+    KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, IDC_ARROW,
+    IDC_HAND, MB_ICONINFORMATION, MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_ACTIVATE,
+    WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_POPUP, WS_THICKFRAME,
 };
 
 const HOTKEY_ASK: i32 = 1;
 const HOTKEY_OCR: i32 = 2;
 const HOTKEY_MIC: i32 = 3;
+const HOTKEY_PIN: i32 = 4;
+const HOTKEY_SHOT: i32 = 5;
 
 const TIMER_ANIM: usize = 1;
 const TIMER_HUD: usize = 2;
@@ -215,6 +221,11 @@ struct AppState {
     mic_active: bool,
     cam_active: bool,
     caps_on: bool,
+    keep_awake: bool,
+    awake_rem_mins: u32,
+    mic_muted: bool,
+    todo_scroll: usize,
+    last_foreign_hwnd: HWND,
 }
 
 static mut APP: Option<Box<AppState>> = None;
@@ -296,7 +307,17 @@ impl AppState {
 
     fn compute_window_pos(&self, w: i32, h: i32, s: f32) -> (i32, i32, i32, i32) {
         let monitors = enumerate_monitors();
-        let (_, anchor_mon) = pick_target_monitor(&monitors, self.cfg.monitor_idx);
+        self.compute_window_pos_with(&monitors, w, h, s)
+    }
+
+    fn compute_window_pos_with(
+        &self,
+        monitors: &[(Option<HMONITOR>, RECT)],
+        w: i32,
+        h: i32,
+        s: f32,
+    ) -> (i32, i32, i32, i32) {
+        let (_, anchor_mon) = pick_target_monitor(monitors, self.cfg.monitor_idx);
         let pw = (w as f32 * s).round() as i32;
         let ph = (h as f32 * s).round() as i32;
         let base_x = anchor_mon.left + ((anchor_mon.right - anchor_mon.left) - pw) / 2;
@@ -327,10 +348,15 @@ impl AppState {
     }
 
     fn sync_monitor_dpi(&mut self) {
+        let monitors = enumerate_monitors();
+        self.sync_monitor_dpi_with(&monitors);
+    }
+
+    fn sync_monitor_dpi_with(&mut self, monitors: &[(Option<HMONITOR>, RECT)]) {
         let w = self.cur_w.round().max(100.0) as i32;
         let h = self.cur_h.round().max(22.0) as i32;
         let s = self.canvas.scale.max(0.01);
-        let (sx, sy, _, _) = self.compute_window_pos(w, h, s);
+        let (sx, sy, _, _) = self.compute_window_pos_with(monitors, w, h, s);
         let pw = (w as f32 * s).round() as i32;
         let ph = (h as f32 * s).round() as i32;
         unsafe {
@@ -391,7 +417,7 @@ impl AppState {
                 HudKind::PowerAlert => (230.0, 38.0),
                 _ => (240.0, 38.0),
             },
-            NotchMode::Expanded => (468.0, 252.0),
+            NotchMode::Expanded => (468.0, 282.0),
         };
         self.target_w = tw;
         self.target_h = th;
@@ -548,6 +574,34 @@ impl AppState {
         self.hover_x >= x && self.hover_x <= x + w && self.hover_y >= y && self.hover_y <= y + h
     }
 
+    fn set_keep_awake(&mut self, enable: bool, mins: u32) {
+        self.keep_awake = enable;
+        self.awake_rem_mins = if enable { mins } else { 0 };
+        unsafe {
+            let flags = if enable {
+                ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+            } else {
+                ES_CONTINUOUS
+            };
+            let _ = SetThreadExecutionState(flags);
+        }
+    }
+
+    fn combined_clips(&self) -> Vec<(bool, String)> {
+        let mut out: Vec<(bool, String)> = self
+            .cfg
+            .pinned_clips
+            .iter()
+            .map(|s| (true, s.clone()))
+            .collect();
+        for c in &self.clip_history {
+            if !self.cfg.pinned_clips.contains(c) {
+                out.push((false, c.clone()));
+            }
+        }
+        out
+    }
+
     fn render(&mut self) {
         if self.hidden_fs {
             return;
@@ -555,7 +609,8 @@ impl AppState {
         let w = self.cur_w.round().max(100.0) as i32;
         let h = self.cur_h.round().max(22.0) as i32;
 
-        self.sync_monitor_dpi();
+        let monitors = enumerate_monitors();
+        self.sync_monitor_dpi_with(&monitors);
         self.canvas
             .set_font_scale((self.cfg.font_size_px as f32) / 13.0);
         self.canvas.begin(w, h);
@@ -593,7 +648,7 @@ impl AppState {
             NotchMode::Expanded => self.draw_expanded(w, h),
         }
 
-        let (sx, sy, _, _) = self.compute_window_pos(w, h, self.canvas.scale);
+        let (sx, sy, _, _) = self.compute_window_pos_with(&monitors, w, h, self.canvas.scale);
         self.canvas.present(self.hwnd, sx, sy);
         unsafe {
             ensure_topmost(self.hwnd);
@@ -640,7 +695,7 @@ impl AppState {
             let c = if is_act {
                 Color::rgba(224, 242, 254, act_a)
             } else {
-                Color::rgba(100, 116, 139, dim_a)
+                Color::rgba(148, 163, 184, dim_a)
             };
             let sz = if is_act { 2 } else { 0 };
             let ly = y + (row as i32) * step + slide_y;
@@ -751,6 +806,10 @@ impl AppState {
         if self.mic_active {
             self.canvas
                 .fill_circle(dot_x, 8.0, 3.0, Color::rgb(251, 146, 60));
+        }
+        if self.keep_awake {
+            self.canvas
+                .fill_circle(w as f32 - 8.0, h as f32 - 8.0, 2.5, Color::rgb(251, 146, 60));
         }
     }
 
@@ -923,7 +982,7 @@ impl AppState {
             }
             HudKind::UpdateReady => {
                 self.canvas
-                    .draw_icon_sparkle(18.0, h as f32 * 0.5, 13.0, Color::rgb(52, 211, 153));
+                    .draw_icon_download(18.0, h as f32 * 0.5, 13.0, Color::rgb(52, 211, 153));
                 let msg = self.toast_text.clone();
                 self.canvas
                     .draw_text(&msg, 34, 8, 134, 18, Color::rgb(241, 245, 249), 2, false);
@@ -995,6 +1054,15 @@ impl AppState {
                     9.0,
                     Color::rgba(56, 189, 248, 45),
                 );
+                self.canvas.stroke_rounded_rect(
+                    tx as f32,
+                    10.0,
+                    70.0,
+                    24.0,
+                    9.0,
+                    1.0,
+                    Color::rgba(125, 211, 252, 160),
+                );
             } else if hov {
                 self.canvas.fill_rounded_rect(
                     tx as f32,
@@ -1015,7 +1083,7 @@ impl AppState {
                 Tab::Focus => self.canvas.draw_icon_timer(tx as f32 + 13.0, 22.0, 10.0, tc),
                 Tab::Water => self.canvas.draw_icon_drop(tx as f32 + 13.0, 22.0, 10.0, tc),
                 Tab::Shelf => self.canvas.draw_icon_folder(tx as f32 + 13.0, 22.0, 10.0, tc),
-                Tab::Ask => self.canvas.draw_icon_sparkle(tx as f32 + 13.0, 22.0, 10.0, tc),
+                Tab::Ask => self.canvas.draw_icon_search(tx as f32 + 13.0, 22.0, 10.0, tc),
             }
             self.canvas.draw_text(&name, tx + 22, 10, 46, 24, tc, 0, false);
         }
@@ -1050,6 +1118,34 @@ impl AppState {
             Tab::Water => self.draw_tab_water(w, h),
             Tab::Shelf => self.draw_tab_shelf(w, h),
             Tab::Ask => self.draw_tab_ask(w, h),
+        }
+
+        // Quick Tools Dock (y = 244..272)
+        let mic_lbl = if self.mic_muted { "Mic Off" } else { "Mic" };
+        let tools: [(&str, bool, Color); 7] = [
+            ("OCR", false, Color::rgb(203, 213, 225)),
+            ("Shot", false, Color::rgb(203, 213, 225)),
+            ("Color", false, Color::rgb(203, 213, 225)),
+            (mic_lbl, self.mic_muted, Color::rgb(252, 165, 165)),
+            ("Audio", false, Color::rgb(203, 213, 225)),
+            ("Awake", self.keep_awake, Color::rgb(253, 186, 116)),
+            ("DND", self.cfg.dnd_mode, Color::rgb(253, 186, 116)),
+        ];
+        for (i, (lbl, active, act_fg)) in tools.iter().enumerate() {
+            let tx = 16 + (i as i32) * 63;
+            let hov = self.is_hover(tx, 244, 58, 28);
+            let bg = if *active {
+                Color::rgba(act_fg.r, act_fg.g, act_fg.b, if hov { 65 } else { 42 })
+            } else {
+                Color::rgba(255, 255, 255, if hov { 28 } else { 12 })
+            };
+            let fg = if *active {
+                *act_fg
+            } else {
+                Color::rgb(203, 213, 225)
+            };
+            self.canvas.fill_rounded_rect(tx as f32, 244.0, 58.0, 28.0, 8.0, bg);
+            self.canvas.draw_text_centered(lbl, tx, 244, 58, 28, fg, 0);
         }
     }
 
@@ -1135,7 +1231,7 @@ impl AppState {
                 108,
                 w - 40,
                 84,
-                Color::rgb(100, 116, 139),
+                Color::rgb(148, 163, 184),
                 0,
             );
         } else if !self.media.has_session || self.media.title.is_empty() {
@@ -1145,7 +1241,7 @@ impl AppState {
                 108,
                 w - 40,
                 84,
-                Color::rgb(100, 116, 139),
+                Color::rgb(148, 163, 184),
                 0,
             );
         } else {
@@ -1168,7 +1264,7 @@ impl AppState {
                         108,
                         w - 40,
                         84,
-                        Color::rgb(100, 116, 139),
+                        Color::rgb(148, 163, 184),
                         0,
                     );
                 }
@@ -1481,7 +1577,7 @@ impl AppState {
                     48,
                     32,
                     22,
-                    Color::rgb(100, 116, 139),
+                    Color::rgb(148, 163, 184),
                     0,
                     false,
                 );
@@ -1505,6 +1601,15 @@ impl AppState {
                     26.0,
                     7.0,
                     Color::rgba(255, 255, 255, 24),
+                );
+                self.canvas.stroke_rounded_rect(
+                    (rx + 10) as f32,
+                    76.0,
+                    (rw - 20) as f32,
+                    26.0,
+                    7.0,
+                    1.0,
+                    Color::rgba(125, 211, 252, 160),
                 );
                 if self.todo_draft.is_empty() {
                     self.canvas.draw_text(
@@ -1534,12 +1639,24 @@ impl AppState {
 
             let start_y = if self.todo_adding { 110 } else { 80 };
             let max_items = if self.todo_adding { 4 } else { 5 };
+            if self.cfg.todos.is_empty() && !self.todo_adding {
+                self.canvas.draw_text_centered(
+                    "No tasks yet.\nClick + to add a task.",
+                    rx + 12,
+                    118,
+                    rw - 24,
+                    60,
+                    Color::rgb(148, 163, 184),
+                    0,
+                );
+            }
+            let t_off = self.todo_scroll.min(self.cfg.todos.len().saturating_sub(max_items));
             for i in 0..max_items {
-                if let Some((done, title)) = self.cfg.todos.get(i) {
+                if let Some((done, title)) = self.cfg.todos.get(i + t_off) {
                     let y = start_y + i as i32 * 28;
                     let prefix = if *done { "[x] " } else { "[ ] " };
                     let c = if *done {
-                        Color::rgb(100, 116, 139)
+                        Color::rgb(148, 163, 184)
                     } else {
                         Color::rgb(226, 232, 240)
                     };
@@ -1581,6 +1698,17 @@ impl AppState {
                     if self.notes_editing { 22 } else { 12 },
                 ),
             );
+            if self.notes_editing {
+                self.canvas.stroke_rounded_rect(
+                    (rx + 10) as f32,
+                    78.0,
+                    (rw - 20) as f32,
+                    148.0,
+                    10.0,
+                    1.0,
+                    Color::rgba(125, 211, 252, 160),
+                );
+            }
             if self.cfg.notes.is_empty() && !self.notes_editing {
                 self.canvas.draw_text(
                     &i18n::tr(K::TypeNotesHint),
@@ -1588,7 +1716,7 @@ impl AppState {
                     86,
                     rw - 36,
                     132,
-                    Color::rgb(100, 116, 139),
+                    Color::rgb(148, 163, 184),
                     0,
                     true,
                 );
@@ -1859,7 +1987,7 @@ impl AppState {
             false,
         );
         self.canvas
-            .draw_text("Clear", 174, 48, 40, 20, Color::rgb(100, 116, 139), 0, false);
+            .draw_text("Clear", 174, 48, 40, 20, Color::rgb(148, 163, 184), 0, false);
         self.canvas.draw_text(
             "Clipboard History",
             242,
@@ -1871,10 +1999,33 @@ impl AppState {
             false,
         );
         self.canvas
-            .draw_text("Clear", w - 58, 48, 40, 20, Color::rgb(100, 116, 139), 0, false);
+            .draw_text("Clear", w - 58, 48, 40, 20, Color::rgb(148, 163, 184), 0, false);
 
+        let clips = self.combined_clips();
+        if self.shelf_files.is_empty() {
+            self.canvas.draw_text_centered(
+                "Drop files here or press\nCtrl+Alt+S for screenshot",
+                22,
+                118,
+                192,
+                60,
+                Color::rgb(148, 163, 184),
+                0,
+            );
+        }
+        if clips.is_empty() {
+            self.canvas.draw_text_centered(
+                "Copied text appears here.\nClick star to pin.",
+                240,
+                118,
+                w - 262,
+                60,
+                Color::rgb(148, 163, 184),
+                0,
+            );
+        }
         let f_off = self.shelf_file_scroll.min(self.shelf_files.len().saturating_sub(4));
-        let c_off = self.shelf_clip_scroll.min(self.clip_history.len().saturating_sub(4));
+        let c_off = self.shelf_clip_scroll.min(clips.len().saturating_sub(4));
         for i in 0..4 {
             let y = 74 + i as i32 * 36;
             if let Some(p) = self.shelf_files.get(i + f_off) {
@@ -1895,32 +2046,53 @@ impl AppState {
                 self.canvas
                     .draw_text(&name, 28, y, 180, 28, Color::rgb(226, 232, 240), 0, false);
             }
-            if let Some(c) = self.clip_history.get(i + c_off) {
+            if let Some((is_pinned, c)) = clips.get(i + c_off) {
                 let preview = c.replace(['\r', '\n'], " ");
-                let hov = self.is_hover(240, y, w - 262, 28);
+                let hov = self.is_hover(240, y, w - 286, 28);
+                let bg = if *is_pinned {
+                    Color::rgba(251, 146, 60, if hov { 38 } else { 22 })
+                } else {
+                    Color::rgba(255, 255, 255, if hov { 28 } else { 16 })
+                };
                 self.canvas.fill_rounded_rect(
                     240.0,
                     y as f32,
                     w as f32 - 262.0,
                     28.0,
                     7.0,
-                    Color::rgba(255, 255, 255, if hov { 28 } else { 16 }),
+                    bg,
                 );
                 self.canvas.draw_text(
                     &preview,
                     246,
                     y,
-                    w - 274,
+                    w - 294,
                     28,
                     Color::rgb(226, 232, 240),
                     0,
                     false,
                 );
+                let pin_c = if *is_pinned {
+                    Color::rgb(253, 186, 116)
+                } else if self.is_hover(w - 44, y, 22, 28) {
+                    Color::rgb(226, 232, 240)
+                } else {
+                    Color::rgb(148, 163, 184)
+                };
+                self.canvas.draw_text_centered(
+                    if *is_pinned { "★" } else { "☆" },
+                    w - 44,
+                    y,
+                    22,
+                    28,
+                    pin_c,
+                    0,
+                );
             }
         }
     }
 
-    fn draw_tab_ask(&mut self, w: i32, h: i32) {
+    fn draw_tab_ask(&mut self, w: i32, _h: i32) {
         self.canvas.fill_rounded_rect(
             14.0,
             44.0,
@@ -1929,6 +2101,15 @@ impl AppState {
             9.0,
             Color::rgba(255, 255, 255, if self.ask_sel_all { 36 } else { 20 }),
         );
+        self.canvas.stroke_rounded_rect(
+            14.0,
+            44.0,
+            w as f32 - 74.0,
+            30.0,
+            9.0,
+            1.0,
+            Color::rgba(125, 211, 252, 160),
+        );
         if self.ask_input.is_empty() {
             self.canvas.draw_text(
                 &i18n::tr(K::AskPlaceholder),
@@ -1936,7 +2117,7 @@ impl AppState {
                 44,
                 w - 90,
                 30,
-                Color::rgb(100, 116, 139),
+                Color::rgb(148, 163, 184),
                 0,
                 false,
             );
@@ -2016,18 +2197,26 @@ impl AppState {
             14.0,
             108.0,
             w as f32 - 28.0,
-            h as f32 - 122.0,
+            130.0,
             12.0,
             Color::rgba(255, 255, 255, 10),
         );
         let ans = if let Some((secs, lbl)) = calc::parse_quick_timer(&self.ask_input) {
             format!("Press Enter to start {} ({}s)", lbl, secs)
+        } else if let Some((kind, _)) = calc::parse_web_action(&self.ask_input) {
+            format!("Press Enter to open {}", kind)
+        } else if let Some(u) = calc::eval_utility_preview(&self.ask_input) {
+            u
         } else {
             match calc::eval_ext(&self.ask_input, self.hwnd.0 as usize) {
                 Some(calc::EvalOutcome::Ready(m)) => format!("= {}", m),
                 Some(calc::EvalOutcome::NeedRates) => "Fetching live exchange rates...".to_string(),
                 None if self.ask_loading => "Thinking...".to_string(),
                 None if !self.ask_answer.is_empty() => self.ask_answer.clone(),
+                None if self.ask_input.trim().starts_with('/') => {
+                    calc::suggest_commands(&self.ask_input)
+                        .unwrap_or_else(|| i18n::tr(K::AskPressEnter).into_owned())
+                }
                 None if self.cfg.gemini_api_key.is_empty() => {
                     i18n::tr(K::AskReadyHint).into_owned()
                 }
@@ -2040,7 +2229,7 @@ impl AppState {
             24,
             116,
             w - 48,
-            h - 138,
+            114,
             Color::rgb(203, 213, 225),
             0,
             true,
@@ -2100,7 +2289,20 @@ impl AppState {
         }
 
         if self.mode != NotchMode::Expanded {
-            if !right {
+            if right {
+                tray::show_menu(
+                    self.hwnd,
+                    self.cfg.lyrics_enabled,
+                    self.cfg.lyrics_lines,
+                    self.cfg.opacity_pct,
+                    self.cfg.water_reminders,
+                    self.cfg.dnd_mode,
+                    self.keep_awake,
+                    self.cfg.minimal_pill,
+                    self.cfg.hide_fullscreen,
+                    config::is_autostart_enabled(),
+                );
+            } else {
                 self.set_mode(NotchMode::Expanded);
             }
             return;
@@ -2137,6 +2339,61 @@ impl AppState {
                 self.set_no_activate(t != Tab::Ask);
                 self.sync_lyrics_timer();
                 self.render();
+            }
+            return;
+        }
+
+        // Quick Tools Dock (y = 244..272)
+        if (244..=272).contains(&y) {
+            for i in 0..7 {
+                let tx = 16 + i * 63;
+                if (tx..=tx + 58).contains(&x) {
+                    match i {
+                        0 => {
+                            self.set_mode(NotchMode::Collapsed);
+                            ocr::start_snip(self.hwnd.0 as usize);
+                        }
+                        1 => {
+                            self.set_mode(NotchMode::Collapsed);
+                            ocr::start_screenshot(self.hwnd.0 as usize);
+                        }
+                        2 => {
+                            self.set_mode(NotchMode::Collapsed);
+                            ocr::start_eyedropper(self.hwnd.0 as usize);
+                        }
+                        3 => {
+                            if let Some(muted) = audio::toggle_mic_mute() {
+                                self.mic_muted = muted;
+                                self.show_hud(
+                                    HudKind::Toast,
+                                    Some(if muted { "Mic: Muted" } else { "Mic: Live" }.into()),
+                                );
+                            }
+                        }
+                        4 => {
+                            if let Some(name) = audio::cycle_audio_output() {
+                                self.show_hud(HudKind::Toast, Some(format!("Audio: {}", name)));
+                            } else {
+                                self.show_hud(HudKind::Toast, Some("Only 1 audio output".into()));
+                            }
+                        }
+                        5 => {
+                            let next = !self.keep_awake;
+                            self.set_keep_awake(next, 0);
+                            self.show_hud(
+                                HudKind::Toast,
+                                Some(if next { "Keep Awake: ON" } else { "Keep Awake: OFF" }.into()),
+                            );
+                        }
+                        6 => {
+                            self.cfg.dnd_mode = !self.cfg.dnd_mode;
+                            self.cfg.save();
+                            self.render();
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
             }
             return;
         }
@@ -2292,8 +2549,10 @@ impl AppState {
                             self.render();
                         } else if y >= 80 {
                             let start_y = if self.todo_adding { 110 } else { 80 };
+                            let max_items = if self.todo_adding { 4 } else { 5 };
+                            let t_off = self.todo_scroll.min(self.cfg.todos.len().saturating_sub(max_items));
                             if y >= start_y {
-                                let idx = ((y - start_y) / 28) as usize;
+                                let idx = ((y - start_y) / 28) as usize + t_off;
                                 if idx < self.cfg.todos.len() {
                                     if right {
                                         self.cfg.todos.remove(idx);
@@ -2381,7 +2640,9 @@ impl AppState {
             Tab::Shelf => {
                 if (48..=68).contains(&y) {
                     if (174..=216).contains(&x) {
-                        self.shelf_files.clear();
+                        for p in self.shelf_files.drain(..) {
+                            delete_if_shelf_cache(&p);
+                        }
                         self.shelf_file_scroll = 0;
                         if self.cfg.remember_shelf {
                             self.cfg.saved_shelf.clear();
@@ -2401,13 +2662,15 @@ impl AppState {
                 }
                 if y >= 74 {
                     let row = ((y - 74) / 36) as usize;
+                    let clips = self.combined_clips();
                     let f_off = self.shelf_file_scroll.min(self.shelf_files.len().saturating_sub(4));
-                    let c_off = self.shelf_clip_scroll.min(self.clip_history.len().saturating_sub(4));
+                    let c_off = self.shelf_clip_scroll.min(clips.len().saturating_sub(4));
                     let f_idx = row + f_off;
                     let c_idx = row + c_off;
                     if x < 224 && f_idx < self.shelf_files.len() {
                         if right {
-                            self.shelf_files.remove(f_idx);
+                            let removed = self.shelf_files.remove(f_idx);
+                            delete_if_shelf_cache(&removed);
                             if self.cfg.remember_shelf {
                                 self.cfg.saved_shelf = self
                                     .shelf_files
@@ -2420,16 +2683,33 @@ impl AppState {
                         } else {
                             self.drag_pending = Some((f_idx, x, y));
                         }
-                    } else if x >= 232 && c_idx < self.clip_history.len() {
-                        if right {
-                            self.clip_history.remove(c_idx);
-                            if self.cfg.remember_clipboard {
-                                self.cfg.saved_clips =
-                                    self.clip_history.iter().take(15).cloned().collect();
+                    } else if x >= 232 && c_idx < clips.len() {
+                        let (is_pinned, txt) = clips[c_idx].clone();
+                        if x >= w - 44 && !right {
+                            if is_pinned {
+                                self.cfg.pinned_clips.retain(|s| s != &txt);
+                            } else if self.cfg.pinned_clips.len() < 8 {
+                                self.cfg.pinned_clips.insert(0, txt);
+                            } else {
+                                self.show_hud(HudKind::Toast, Some("Max 8 pinned clips reached".into()));
+                                return;
+                            }
+                            self.cfg.save();
+                            self.render();
+                        } else if right {
+                            if is_pinned {
+                                self.cfg.pinned_clips.retain(|s| s != &txt);
                                 self.cfg.save();
+                            } else {
+                                self.clip_history.retain(|s| s != &txt);
+                                if self.cfg.remember_clipboard {
+                                    self.cfg.saved_clips =
+                                        self.clip_history.iter().take(15).cloned().collect();
+                                    self.cfg.save();
+                                }
                             }
                             self.render();
-                        } else if let Some(txt) = self.clip_history.get(c_idx).cloned() {
+                        } else {
                             ocr::copy_to_clipboard(&txt);
                             self.show_hud(HudKind::Toast, Some("Copied from history".into()));
                         }
@@ -2479,6 +2759,77 @@ impl AppState {
             self.ask_cursor = 0;
             self.set_mode(NotchMode::Collapsed);
             ocr::start_snip(self.hwnd.0 as usize);
+            return;
+        }
+        if low == "/shot" || low == "/snip" {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            self.set_mode(NotchMode::Collapsed);
+            ocr::start_screenshot(self.hwnd.0 as usize);
+            return;
+        }
+        if low == "/pin" {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            let target = self.last_foreign_hwnd;
+            self.set_mode(NotchMode::Collapsed);
+            if let Some((title, pinned)) = toggle_pin_window(target) {
+                let msg = if pinned {
+                    format!("Pinned: {}", title)
+                } else {
+                    format!("Unpinned: {}", title)
+                };
+                self.show_hud(HudKind::Toast, Some(msg));
+            } else {
+                self.show_hud(HudKind::Toast, Some("No active window to pin".into()));
+            }
+            return;
+        }
+        if low == "/awake" || low == "/caffeine" || low.starts_with("/awake ") {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            if low == "/awake off" {
+                self.set_keep_awake(false, 0);
+                self.ask_answer = "Keep Awake: OFF".into();
+            } else if let Some(arg) = low.strip_prefix("/awake ") {
+                if let Some(mins) = calc::parse_duration_mins(arg) {
+                    self.set_keep_awake(true, mins);
+                    self.ask_answer = format!("Keep Awake: ON ({}m)", mins);
+                } else {
+                    let next = !self.keep_awake;
+                    self.set_keep_awake(next, 0);
+                    self.ask_answer = if next { "Keep Awake: ON".into() } else { "Keep Awake: OFF".into() };
+                }
+            } else {
+                let next = !self.keep_awake;
+                self.set_keep_awake(next, 0);
+                self.ask_answer = if next { "Keep Awake: ON".into() } else { "Keep Awake: OFF".into() };
+            }
+            self.render();
+            return;
+        }
+        if low == "/mic" {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            if let Some(muted) = audio::toggle_mic_mute() {
+                self.mic_muted = muted;
+                self.ask_answer = if muted { "Mic: Muted".into() } else { "Mic: Live".into() };
+            }
+            self.render();
+            return;
+        }
+        if low == "/lock" {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            self.set_mode(NotchMode::Collapsed);
+            unsafe {
+                let _ = LockWorkStation();
+            }
+            return;
+        }
+        if low == "/help" || low == "/?" {
+            self.ask_answer = calc::suggest_commands("/help").unwrap_or_default();
+            self.render();
             return;
         }
         if low == "/pick" {
@@ -2584,6 +2935,13 @@ impl AppState {
             self.render();
             return;
         }
+        if let Some((_kind, url)) = calc::parse_web_action(&q) {
+            self.ask_input.clear();
+            self.ask_cursor = 0;
+            open_shell(&url);
+            self.set_mode(NotchMode::Collapsed);
+            return;
+        }
         if let Some(calc::EvalOutcome::Ready(res)) = calc::eval_ext(&q, self.hwnd.0 as usize) {
             ocr::copy_to_clipboard(&res);
             self.ask_answer = format!("Copied: {}", res);
@@ -2614,6 +2972,9 @@ impl AppState {
                 self.cfg.gemini_api_key.clone(),
                 full_prompt,
             );
+        } else {
+            self.ask_answer = "No Gemini key set. Run /key YOUR_API_KEY or type /help.".into();
+            self.render();
         }
     }
 }
@@ -2727,6 +3088,66 @@ fn clamp_to_monitors(monitors: &[RECT], raw_x: i32, raw_y: i32, pw: i32, ph: i32
     (sx, sy)
 }
 
+fn shelf_cache_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Notchi")
+        .join("shelf")
+}
+
+fn delete_if_shelf_cache(p: &std::path::Path) {
+    let dir = shelf_cache_dir();
+    if p.parent() == Some(dir.as_path()) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn toggle_pin_window(target: HWND) -> Option<(String, bool)> {
+    unsafe {
+        if target.0.is_null() || !IsWindow(target).as_bool() {
+            return None;
+        }
+        let mut cls = [0u16; 64];
+        let clen = GetClassNameW(target, &mut cls) as usize;
+        if clen > 0 {
+            let cname = String::from_utf16_lossy(&cls[..clen]);
+            if matches!(
+                cname.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotchiWindow"
+            ) {
+                return None;
+            }
+        }
+        let ex = GetWindowLongW(target, GWL_EXSTYLE) as u32;
+        let is_top = (ex & WS_EX_TOPMOST.0) != 0;
+        let next_top = !is_top;
+        let insert_after = if next_top {
+            HWND_TOPMOST
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST
+        };
+        let _ = SetWindowPos(
+            target,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let mut buf = [0u16; 128];
+        let len = GetWindowTextW(target, &mut buf) as usize;
+        let raw = if len > 0 {
+            String::from_utf16_lossy(&buf[..len])
+        } else {
+            "Window".to_string()
+        };
+        let short: String = raw.chars().take(24).collect();
+        Some((short, next_top))
+    }
+}
+
 fn open_shell(target: &str) {
     let op: Vec<u16> = "open\0".encode_utf16().collect();
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
@@ -2824,6 +3245,7 @@ unsafe extern "system" fn win_event_proc(
     if hwnd == st.hwnd || hwnd.0.is_null() {
         return;
     }
+    st.last_foreign_hwnd = hwnd;
     if st.cfg.hide_fullscreen {
         let is_fs = is_real_fullscreen(hwnd);
         if is_fs != st.hidden_fs {
@@ -2908,14 +3330,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = RegisterHotKey(hwnd, HOTKEY_ASK, MOD_CONTROL | MOD_ALT, VK_SPACE.0 as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_OCR, MOD_CONTROL | MOD_ALT, b'T' as u32);
             let _ = RegisterHotKey(hwnd, HOTKEY_MIC, MOD_CONTROL | MOD_ALT, b'M' as u32);
+            let _ = RegisterHotKey(hwnd, HOTKEY_PIN, MOD_CONTROL | MOD_ALT, b'P' as u32);
+            let _ = RegisterHotKey(hwnd, HOTKEY_SHOT, MOD_CONTROL | MOD_ALT, b'S' as u32);
             LRESULT(0)
         }
         WM_DESTROY => {
             let st = app();
+            if st.keep_awake {
+                st.set_keep_awake(false, 0);
+            }
             let _ = RemoveClipboardFormatListener(hwnd);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ASK);
             let _ = UnregisterHotKey(hwnd, HOTKEY_OCR);
             let _ = UnregisterHotKey(hwnd, HOTKEY_MIC);
+            let _ = UnregisterHotKey(hwnd, HOTKEY_PIN);
+            let _ = UnregisterHotKey(hwnd, HOTKEY_SHOT);
             tray::remove_tray(hwnd, st.tray_icon);
             updater::apply_staged_update(false);
             PostQuitMessage(0);
@@ -2935,11 +3364,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 HOTKEY_MIC => {
                     if let Some(muted) = audio::toggle_mic_mute() {
+                        st.mic_muted = muted;
                         st.show_hud(
                             HudKind::Toast,
                             Some(if muted { "Mic: Muted" } else { "Mic: Live" }.into()),
                         );
                     }
+                }
+                HOTKEY_PIN => {
+                    let fg = GetForegroundWindow();
+                    let target = if fg == st.hwnd || fg.0.is_null() {
+                        st.last_foreign_hwnd
+                    } else {
+                        fg
+                    };
+                    if let Some((title, pinned)) = toggle_pin_window(target) {
+                        let msg = if pinned {
+                            format!("Pinned: {}", title)
+                        } else {
+                            format!("Unpinned: {}", title)
+                        };
+                        st.show_hud(HudKind::Toast, Some(msg));
+                    } else {
+                        st.show_hud(HudKind::Toast, Some("No active window to pin".into()));
+                    }
+                }
+                HOTKEY_SHOT => {
+                    ocr::start_screenshot(hwnd.0 as usize);
                 }
                 _ => {}
             }
@@ -3035,14 +3486,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     static mut PRIV_TICK: u8 = 0;
                     PRIV_TICK = PRIV_TICK.wrapping_add(1);
-                    if PRIV_TICK % 15 == 0 {
+                    if PRIV_TICK % 13 == 0 && !st.hidden_fs && st.mode == NotchMode::Collapsed {
                         let (mic, cam) = audio::get_privacy_state();
                         if mic != st.mic_active || cam != st.cam_active {
                             st.mic_active = mic;
                             st.cam_active = cam;
-                            if st.mode == NotchMode::Collapsed {
-                                st.render();
-                            }
+                            st.render();
                         }
                     }
                 }
@@ -3065,7 +3514,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
                 TIMER_MINUTE => {
-                    // 1-minute tick: refresh collapsed clock + check water schedule
+                    // 1-minute tick: refresh collapsed clock + check awake timer + water schedule
+                    if st.keep_awake && st.awake_rem_mins > 0 {
+                        st.awake_rem_mins -= 1;
+                        if st.awake_rem_mins == 0 {
+                            st.set_keep_awake(false, 0);
+                            st.show_hud(HudKind::Toast, Some("Keep Awake ended".into()));
+                        }
+                    }
                     if st.mode == NotchMode::Collapsed && !st.show_collapsed_lyrics() {
                         st.render();
                     }
@@ -3107,7 +3563,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
             let cw = st.cur_w.round() as i32;
             let ch = st.cur_h.round() as i32;
-            if st.mode == NotchMode::Expanded && x >= cw - 16 && y >= ch - 16 {
+            if st.mode == NotchMode::Expanded && x >= cw - 14 && y >= ch - 14 {
                 st.win_resize_start = Some((pt.x, pt.y, st.cfg.win_scale_pct));
                 st.win_resizing = true;
                 unsafe {
@@ -3173,6 +3629,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 let _ = TrackMouseEvent(&mut tme);
             }
+            let was_outside = st.hover_x < 0;
             let (x, y) = lparam_to_logical(lparam, st.canvas.scale);
             st.hover_x = x;
             st.hover_y = y;
@@ -3242,21 +3699,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(hc) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(hc);
                 }
-                st.render();
+                if st.cfg.hover_peek && !st.peek_timer_on {
+                    st.peek_timer_on = true;
+                    let _ = SetTimer(hwnd, TIMER_PEEK, 350, None);
+                }
+                if was_outside {
+                    st.render();
+                }
             } else if st.mode == NotchMode::Expanded {
                 let cw = st.cur_w.round() as i32;
                 let ch = st.cur_h.round() as i32;
-                if x >= cw - 16 && y >= ch - 16 {
+                if x >= cw - 14 && y >= ch - 14 {
                     if let Ok(hc) = LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_SIZENWSE) {
                         SetCursor(hc);
                     }
                 } else {
-                    let over_click = y < 38
-                        || (st.tab == Tab::Media && (y >= 200 || (86..=100).contains(&y)))
-                        || (st.tab == Tab::Focus && (y < 74 || y >= 170 || x >= 234))
-                        || (st.tab == Tab::Water && y >= 94)
-                        || (st.tab == Tab::Shelf && y >= 48)
-                        || (st.tab == Tab::Ask && y >= 44);
+                    let todo_valid = st.tab == Tab::Focus
+                        && st.focus_right == FocusRightTab::Todo
+                        && x >= 242
+                        && {
+                            let start_y = if st.todo_adding { 110 } else { 80 };
+                            let max_items = if st.todo_adding { 4 } else { 5 };
+                            let t_off = st.todo_scroll.min(st.cfg.todos.len().saturating_sub(max_items));
+                            y >= start_y
+                                && ((y - start_y) / 28) >= 0
+                                && (((y - start_y) / 28) as usize + t_off) < st.cfg.todos.len()
+                        };
+                    let shelf_valid = st.tab == Tab::Shelf
+                        && (((48..=68).contains(&y) && ((174..=216).contains(&x) || x >= cw - 62))
+                            || (y >= 74 && {
+                                let row = ((y - 74) / 36) as usize;
+                                let clips = st.combined_clips();
+                                let f_off = st.shelf_file_scroll.min(st.shelf_files.len().saturating_sub(4));
+                                let c_off = st.shelf_clip_scroll.min(clips.len().saturating_sub(4));
+                                (x < 224 && row + f_off < st.shelf_files.len())
+                                    || (x >= 232 && row + c_off < clips.len())
+                            }));
+                    let over_click = (y < 38 && ((14..=388).contains(&x) || x >= cw - 68))
+                        || ((244..=272).contains(&y) && (16..=452).contains(&x))
+                        || (st.tab == Tab::Media
+                            && (((202..=236).contains(&y) && (14..=454).contains(&x))
+                                || ((86..=100).contains(&y) && st.media.duration_ms > 0)))
+                        || (st.tab == Tab::Focus
+                            && (((50..=72).contains(&y) && (20..=218).contains(&x))
+                                || (!st.pomo_running
+                                    && st.pomo_phase != PomoPhase::Stopwatch
+                                    && (110..=134).contains(&y)
+                                    && ((24..=48).contains(&x) || (190..=214).contains(&x)))
+                                || ((174..=202).contains(&y) && (26..=212).contains(&x))
+                                || ((48..=70).contains(&y) && x >= 242)
+                                || todo_valid
+                                || (st.focus_right == FocusRightTab::Notes
+                                    && x >= 242
+                                    && (78..=226).contains(&y))))
+                        || (st.tab == Tab::Water && x >= 220 && (98..=212).contains(&y))
+                        || shelf_valid
+                        || (st.tab == Tab::Ask
+                            && (((44..=74).contains(&y) && x >= cw - 54)
+                                || ((80..=102).contains(&y) && (14..=cw - 14).contains(&x))
+                                || ((108..=238).contains(&y) && !st.ask_answer.is_empty())));
                     if let Ok(hc) = LoadCursorW(None, if over_click { IDC_HAND } else { IDC_ARROW }) {
                         SetCursor(hc);
                     }
@@ -3285,6 +3786,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if delta != 0 {
                     audio::step_volume(if delta > 0 { 4 } else { -4 });
                 }
+            } else if st.mode == NotchMode::Expanded && st.tab == Tab::Focus && st.hover_x >= 234 {
+                let max_items = if st.todo_adding { 4 } else { 5 };
+                let max_off = st.cfg.todos.len().saturating_sub(max_items);
+                if delta < 0 {
+                    st.todo_scroll = (st.todo_scroll + 1).min(max_off);
+                } else {
+                    st.todo_scroll = st.todo_scroll.saturating_sub(1);
+                }
+                st.render();
             } else if st.mode == NotchMode::Expanded && st.tab == Tab::Shelf {
                 let step_down = delta < 0;
                 if st.hover_x < 224 {
@@ -3295,7 +3805,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         st.shelf_file_scroll = st.shelf_file_scroll.saturating_sub(1);
                     }
                 } else {
-                    let max_off = st.clip_history.len().saturating_sub(4);
+                    let max_off = st.combined_clips().len().saturating_sub(4);
                     if step_down {
                         st.shelf_clip_scroll = (st.shelf_clip_scroll + 1).min(max_off);
                     } else {
@@ -3330,7 +3840,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let path = String::from_utf16_lossy(&buf[..len as usize]);
                     st.shelf_files.insert(0, PathBuf::from(path));
                     if st.shelf_files.len() > 16 {
-                        st.shelf_files.pop();
+                        if let Some(old) = st.shelf_files.pop() {
+                            delete_if_shelf_cache(&old);
+                        }
                     }
                 }
             }
@@ -3404,7 +3916,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let is_ask = st.tab == Tab::Ask;
             let is_todo = st.tab == Tab::Focus && st.focus_right == FocusRightTab::Todo && st.todo_adding;
             let is_notes = st.tab == Tab::Focus && st.focus_right == FocusRightTab::Notes && st.notes_editing;
-            if !is_ask && !is_todo && !is_notes {
+            let typing = is_ask || is_todo || is_notes;
+
+            if (ctrl || !typing) && (b'1' as u16..=b'5' as u16).contains(&vk) {
+                let tabs = [Tab::Media, Tab::Focus, Tab::Water, Tab::Shelf, Tab::Ask];
+                let next_tab = tabs[(vk - b'1' as u16) as usize];
+                st.tab = next_tab;
+                st.todo_adding = false;
+                st.notes_editing = false;
+                st.water_reset_confirm = false;
+                st.set_no_activate(next_tab != Tab::Ask);
+                st.sync_lyrics_timer();
+                st.render();
+                return LRESULT(0);
+            }
+            if vk == VK_TAB.0 && (ctrl || !typing) {
+                let tabs = [Tab::Media, Tab::Focus, Tab::Water, Tab::Shelf, Tab::Ask];
+                let cur = tabs.iter().position(|&t| t == st.tab).unwrap_or(0);
+                let next_tab = tabs[(cur + 1) % tabs.len()];
+                st.tab = next_tab;
+                st.todo_adding = false;
+                st.notes_editing = false;
+                st.water_reset_confirm = false;
+                st.set_no_activate(next_tab != Tab::Ask);
+                st.sync_lyrics_timer();
+                st.render();
+                return LRESULT(0);
+            }
+            if !typing {
                 return LRESULT(0);
             }
 
@@ -3600,6 +4139,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     st.cfg.opacity_pct,
                     st.cfg.water_reminders,
                     st.cfg.dnd_mode,
+                    st.keep_awake,
                     st.cfg.minimal_pill,
                     st.cfg.hide_fullscreen,
                     config::is_autostart_enabled(),
@@ -3620,9 +4160,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     st.set_no_activate(false);
                 }
                 tray::ID_TRAY_OCR => ocr::start_snip(hwnd.0 as usize),
+                tray::ID_TRAY_SHOT => ocr::start_screenshot(hwnd.0 as usize),
                 tray::ID_TRAY_PICK => ocr::start_eyedropper(hwnd.0 as usize),
+                tray::ID_TRAY_PIN => {
+                    if let Some((title, pinned)) = toggle_pin_window(st.last_foreign_hwnd) {
+                        let msg = if pinned {
+                            format!("Pinned: {}", title)
+                        } else {
+                            format!("Unpinned: {}", title)
+                        };
+                        st.show_hud(HudKind::Toast, Some(msg));
+                    } else {
+                        st.show_hud(HudKind::Toast, Some("No active window to pin".into()));
+                    }
+                }
                 tray::ID_TRAY_MIC => {
                     if let Some(muted) = audio::toggle_mic_mute() {
+                        st.mic_muted = muted;
                         st.show_hud(
                             HudKind::Toast,
                             Some(if muted { "Mic: Muted" } else { "Mic: Live" }.into()),
@@ -3635,6 +4189,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     } else {
                         st.show_hud(HudKind::Toast, Some("Only 1 audio output".into()));
                     }
+                }
+                tray::ID_TRAY_AWAKE => {
+                    let next = !st.keep_awake;
+                    st.set_keep_awake(next, 0);
+                    st.show_hud(
+                        HudKind::Toast,
+                        Some(if next { "Keep Awake: ON" } else { "Keep Awake: OFF" }.into()),
+                    );
                 }
                 tray::ID_TRAY_DND => {
                     st.cfg.dnd_mode = !st.cfg.dnd_mode;
@@ -3714,7 +4276,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let st = app();
             st.media = media::get_state();
             if st.media.has_session && !st.media.title.is_empty() {
-                tray::update_tip(hwnd, &format!("Notchi — {}", st.media.title));
+                tray::update_tip(hwnd, &format!("Notchi: {}", st.media.title));
             } else {
                 tray::update_tip(hwnd, "Notchi");
             }
@@ -3763,7 +4325,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let st = app();
                 st.shelf_files.insert(0, img_path);
                 if st.shelf_files.len() > 16 {
-                    st.shelf_files.pop();
+                    if let Some(old) = st.shelf_files.pop() {
+                        delete_if_shelf_cache(&old);
+                    }
                 }
                 if st.cfg.remember_shelf {
                     st.cfg.saved_shelf = st
@@ -3805,6 +4369,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     );
                 }
             }
+            settings::refresh();
+            LRESULT(0)
+        }
+        updater::WM_APP_UPDATE_STATUS => {
+            settings::refresh();
             LRESULT(0)
         }
         settings::WM_APP_SETTINGS_CHANGED => {
@@ -3916,6 +4485,14 @@ fn main() {
         } else {
             Vec::new()
         };
+        if let Ok(rd) = std::fs::read_dir(shelf_cache_dir()) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !saved_shelf.contains(&p) {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
 
         let mut sps = SYSTEM_POWER_STATUS::default();
         let (has_battery, power_pct, power_charging, last_ac_line) =
@@ -3985,7 +4562,7 @@ fn main() {
 
         let state = Box::new(AppState {
             hwnd,
-            canvas: Canvas::new(468, 252),
+            canvas: Canvas::new(468, 282),
             cfg,
             mode: NotchMode::Collapsed,
             tab: Tab::Media,
@@ -4050,6 +4627,11 @@ fn main() {
             mic_active: false,
             cam_active: false,
             caps_on: (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0,
+            keep_awake: false,
+            awake_rem_mins: 0,
+            mic_muted: audio::get_mic_muted(),
+            todo_scroll: 0,
+            last_foreign_hwnd: HWND(std::ptr::null_mut()),
         });
         APP = Some(state);
 
@@ -4058,7 +4640,7 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(hwnd, TIMER_TRIM, 3000, None);
         let _ = SetTimer(hwnd, TIMER_MINUTE, 60_000, None);
-        let _ = SetTimer(hwnd, TIMER_CAPS, 200, None);
+        let _ = SetTimer(hwnd, TIMER_CAPS, 350, None);
         if is_first_run {
             app().show_hud(
                 HudKind::Toast,
