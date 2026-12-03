@@ -128,6 +128,9 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     generate_builtin_langs(&out_dir);
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let ico_path = out_dir.join("notchi.ico");
     let rc_path = out_dir.join("notchi.rc");
     let res_path = out_dir.join("notchi.res");

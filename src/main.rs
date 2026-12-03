@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod ai;
 mod audio;
@@ -7,10 +8,14 @@ mod canvas;
 mod config;
 mod drag;
 mod i18n;
+#[cfg(target_os = "linux")]
+mod linux_host;
 mod lyrics;
 mod media;
+mod net;
 mod ocr;
 mod settings;
+mod sys;
 mod tray;
 mod updater;
 
@@ -22,49 +27,62 @@ use media::{MediaCmd, MediaState, ART_SIZE};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use sys::{HICON, HMONITOR, HWND, RECT};
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct LPARAM(pub isize);
+
+#[cfg(windows)]
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+#[cfg(windows)]
+use windows::Win32::Foundation::{BOOL, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
+#[cfg(windows)]
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
     OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener,
 };
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+#[cfg(windows)]
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::System::Power::{
-    GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
-    ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
-};
-use windows::Win32::System::Shutdown::LockWorkStation;
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
-};
+#[cfg(windows)]
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+#[cfg(windows)]
+use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
     TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE,
     VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, SHQueryUserNotificationState, ShellExecuteW,
     HDROP, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetForegroundWindow,
     GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextW, IsWindow,
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
     EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, MB_ICONINFORMATION, MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    IDC_HAND, MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_ACTIVATE,
     WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_HOTKEY,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -87,6 +105,7 @@ const TIMER_MINUTE: usize = 6;
 const TIMER_PEEK: usize = 7;
 const TIMER_QUICK: usize = 8;
 const TIMER_CAPS: usize = 9;
+const TIMER_NET: usize = 10;
 
 const CF_UNICODETEXT: u32 = 13;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -167,6 +186,10 @@ struct AppState {
     media: MediaState,
     lyrics: LyricsData,
     lyrics_timer_on: bool,
+    net_sampler: net::NetSampler,
+    net_timer_on: bool,
+    net_up_text: String,
+    net_down_text: String,
     last_lyric_idx: Option<usize>,
     lyric_anim: f32,
 
@@ -215,7 +238,7 @@ struct AppState {
     cf_exclude_mon: u32,
     cf_can_history: u32,
 
-    tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON,
+    tray_icon: HICON,
     taskbar_created_msg: u32,
     hidden_fs: bool,
     mic_active: bool,
@@ -300,9 +323,7 @@ fn edit_delete(s: &mut String, cur: &mut usize) {
 impl AppState {
     fn chime(&self) {
         if self.cfg.chimes_enabled && !self.cfg.dnd_mode {
-            unsafe {
-                let _ = MessageBeep(MB_ICONINFORMATION);
-            }
+            sys::chime();
         }
     }
 
@@ -337,6 +358,7 @@ impl AppState {
     fn finish_window_drag(&mut self) {
         self.win_dragging = false;
         self.win_drag_start = None;
+        #[cfg(windows)]
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         }
@@ -354,34 +376,42 @@ impl AppState {
     }
 
     fn sync_monitor_dpi_with(&mut self, monitors: &[(Option<HMONITOR>, RECT)]) {
-        let w = self.cur_w.round().max(100.0) as i32;
-        let h = self.cur_h.round().max(22.0) as i32;
-        let s = self.canvas.scale.max(0.01);
-        let (sx, sy, _, _) = self.compute_window_pos_with(monitors, w, h, s);
-        let pw = (w as f32 * s).round() as i32;
-        let ph = (h as f32 * s).round() as i32;
-        unsafe {
-            let hmon = MonitorFromPoint(
-                windows::Win32::Foundation::POINT {
-                    x: sx + pw / 2,
-                    y: sy + ph / 2,
-                },
-                MONITOR_DEFAULTTONEAREST,
-            );
-            let mut dx = 96u32;
-            let mut dy = 96u32;
-            if !hmon.0.is_null()
-                && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok()
-                && dx >= 96
-            {
-                self.canvas
-                    .set_scale((dx as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
-                return;
-            }
-            let dpi = GetDpiForWindow(self.hwnd);
-            if dpi >= 96 {
-                self.canvas
-                    .set_scale((dpi as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
+        #[cfg(not(windows))]
+        {
+            let _ = monitors;
+            self.canvas.set_scale(self.cfg.win_scale_pct as f32 / 100.0);
+        }
+        #[cfg(windows)]
+        {
+            let w = self.cur_w.round().max(100.0) as i32;
+            let h = self.cur_h.round().max(22.0) as i32;
+            let s = self.canvas.scale.max(0.01);
+            let (sx, sy, _, _) = self.compute_window_pos_with(monitors, w, h, s);
+            let pw = (w as f32 * s).round() as i32;
+            let ph = (h as f32 * s).round() as i32;
+            unsafe {
+                let hmon = MonitorFromPoint(
+                    windows::Win32::Foundation::POINT {
+                        x: sx + pw / 2,
+                        y: sy + ph / 2,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                );
+                let mut dx = 96u32;
+                let mut dy = 96u32;
+                if !hmon.0.is_null()
+                    && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok()
+                    && dx >= 96
+                {
+                    self.canvas
+                        .set_scale((dx as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
+                    return;
+                }
+                let dpi = GetDpiForWindow(self.hwnd);
+                if dpi >= 96 {
+                    self.canvas
+                        .set_scale((dpi as f32 / 96.0) * (self.cfg.win_scale_pct as f32 / 100.0));
+                }
             }
         }
     }
@@ -394,7 +424,7 @@ impl AppState {
     }
 
     fn collapsed_size(&self) -> (f32, f32) {
-        if self.show_collapsed_lyrics() {
+        let (mut w, h) = if self.show_collapsed_lyrics() {
             match self.cfg.lyrics_lines {
                 1 => (280.0, 36.0),
                 2 => (280.0, 56.0),
@@ -405,7 +435,11 @@ impl AppState {
             (140.0, 26.0)
         } else {
             (208.0, 32.0)
+        };
+        if self.cfg.show_net_speed {
+            w += 58.0;
         }
+        (w, h)
     }
 
     fn expanded_height(&self) -> f32 {
@@ -448,13 +482,22 @@ impl AppState {
         self.mode = mode;
         let (tw, th) = match mode {
             NotchMode::Collapsed => self.collapsed_size(),
-            NotchMode::Hud => match self.hud_kind {
-                HudKind::WaterAlert | HudKind::UpdateReady => (320.0, 50.0),
-                HudKind::PomoAlert => (300.0, 50.0),
-                HudKind::PowerAlert => (230.0, 38.0),
-                _ => (240.0, 38.0),
-            },
-            NotchMode::Expanded => (468.0, self.expanded_height()),
+            NotchMode::Hud => {
+                let (mut w, h) = match self.hud_kind {
+                    HudKind::WaterAlert | HudKind::UpdateReady => (320.0, 50.0),
+                    HudKind::PomoAlert => (300.0, 50.0),
+                    HudKind::PowerAlert => (230.0, 38.0),
+                    _ => (240.0, 38.0),
+                };
+                if self.cfg.show_net_speed {
+                    w += 58.0;
+                }
+                (w, h)
+            }
+            NotchMode::Expanded => (
+                if self.cfg.show_net_speed { 522.0 } else { 468.0 },
+                self.expanded_height(),
+            ),
         };
         self.target_w = tw;
         self.target_h = th;
@@ -466,19 +509,18 @@ impl AppState {
             self.set_no_activate(true);
         }
         if mode == NotchMode::Collapsed {
-            unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_TRIM, 3000, None);
-            }
+            sys::set_timer(self.hwnd, TIMER_TRIM, 3000);
         } else {
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_TRIM);
-            }
+            sys::kill_timer(self.hwnd, TIMER_TRIM);
         }
         self.sync_lyrics_timer();
         self.start_anim();
     }
 
     fn set_no_activate(&self, no_act: bool) {
+        #[cfg(not(windows))]
+        let _ = no_act;
+        #[cfg(windows)]
         unsafe {
             let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let next = if no_act {
@@ -498,9 +540,7 @@ impl AppState {
     fn start_anim(&mut self) {
         if !self.animating {
             self.animating = true;
-            unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_ANIM, 16, None);
-            }
+            sys::set_timer(self.hwnd, TIMER_ANIM, 16);
         }
     }
 
@@ -510,15 +550,71 @@ impl AppState {
                 || (self.mode == NotchMode::Expanded && self.tab == Tab::Media));
         if should_run && !self.lyrics_timer_on {
             self.lyrics_timer_on = true;
-            unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_LYRICS, 250, None);
-            }
+            sys::set_timer(self.hwnd, TIMER_LYRICS, 250);
         } else if !should_run && self.lyrics_timer_on {
             self.lyrics_timer_on = false;
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_LYRICS);
-            }
+            sys::kill_timer(self.hwnd, TIMER_LYRICS);
         }
+    }
+
+    fn sync_net_timer(&mut self) {
+        let should_run = self.cfg.show_net_speed && !self.hidden_fs;
+        if should_run && !self.net_timer_on {
+            self.net_timer_on = true;
+            self.net_sampler.reset();
+            self.sample_net_speed();
+            sys::set_timer(self.hwnd, TIMER_NET, 1000);
+        } else if !should_run && self.net_timer_on {
+            self.net_timer_on = false;
+            sys::kill_timer(self.hwnd, TIMER_NET);
+        }
+    }
+
+    fn sample_net_speed(&mut self) -> bool {
+        let (down, up) = self.net_sampler.sample();
+        let new_up = format!("↑{}", net::format_speed(up, self.cfg.net_unit_bits));
+        let new_down = format!("↓{}", net::format_speed(down, self.cfg.net_unit_bits));
+        if new_up != self.net_up_text || new_down != self.net_down_text {
+            self.net_up_text = new_up;
+            self.net_down_text = new_down;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn draw_net_speed_badge(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.canvas.fill_rounded_rect(
+            x as f32,
+            (y + 4) as f32,
+            1.0,
+            (h - 8).max(8) as f32,
+            0.5,
+            Color::rgba(255, 255, 255, 28),
+        );
+        let up_txt = self.net_up_text.clone();
+        let down_txt = self.net_down_text.clone();
+        let half = (h / 2).max(11);
+        self.canvas.draw_text(
+            &up_txt,
+            x + 6,
+            y,
+            w - 8,
+            half,
+            Color::rgb(52, 211, 153),
+            0,
+            false,
+        );
+        self.canvas.draw_text(
+            &down_txt,
+            x + 6,
+            y + half - 1,
+            w - 8,
+            half,
+            Color::rgb(56, 189, 248),
+            0,
+            false,
+        );
     }
 
     fn show_hud(&mut self, kind: HudKind, msg: Option<String>) {
@@ -544,16 +640,12 @@ impl AppState {
             HudKind::UpdateReady => 20000,
             _ => 1800,
         };
-        unsafe {
-            let _ = SetTimer(self.hwnd, TIMER_HUD, timeout, None);
-        }
+        sys::set_timer(self.hwnd, TIMER_HUD, timeout);
     }
 
     fn set_pomo_phase(&mut self, phase: PomoPhase) {
         self.pomo_running = false;
-        unsafe {
-            let _ = KillTimer(self.hwnd, TIMER_POMO);
-        }
+        sys::kill_timer(self.hwnd, TIMER_POMO);
         self.pomo_phase = phase;
         let mins = match phase {
             PomoPhase::Focus => self.cfg.pomo_focus_min,
@@ -614,14 +706,7 @@ impl AppState {
     fn set_keep_awake(&mut self, enable: bool, mins: u32) {
         self.keep_awake = enable;
         self.awake_rem_mins = if enable { mins } else { 0 };
-        unsafe {
-            let flags = if enable {
-                ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
-            } else {
-                ES_CONTINUOUS
-            };
-            let _ = SetThreadExecutionState(flags);
-        }
+        sys::set_keep_awake(enable);
     }
 
     fn combined_clips(&self) -> Vec<(bool, String)> {
@@ -652,6 +737,7 @@ impl AppState {
 
         let (sx, sy, _, _) = self.compute_window_pos_with(&monitors, w, h, self.canvas.scale);
         self.canvas.present(self.hwnd, sx, sy);
+        #[cfg(windows)]
         unsafe {
             ensure_topmost(self.hwnd);
         }
@@ -771,6 +857,12 @@ impl AppState {
     }
 
     fn draw_collapsed(&mut self, w: i32, h: i32) {
+        let net_on = self.cfg.show_net_speed;
+        let cw = if net_on { (w - 58).max(80) } else { w };
+        if net_on {
+            self.draw_net_speed_badge(w - 58, 2, 54, h - 4);
+        }
+        let w = cw;
         if self.show_collapsed_lyrics() && h >= 32 {
             let y0 = if self.cfg.lyrics_lines == 1 { 8 } else { 6 };
             self.draw_lyrics_lines(12, y0, w - 24, self.cfg.lyrics_lines);
@@ -881,6 +973,12 @@ impl AppState {
     }
 
     fn draw_hud(&mut self, w: i32, h: i32) {
+        let net_on = self.cfg.show_net_speed;
+        let cw = if net_on { (w - 58).max(120) } else { w };
+        if net_on {
+            self.draw_net_speed_badge(w - 58, 4, 54, h - 8);
+        }
+        let w = cw;
         match self.hud_kind {
             HudKind::Volume => {
                 let (vol, muted) = audio::get_volume();
@@ -1409,6 +1507,9 @@ impl AppState {
                 Tab::Ask => self.canvas.draw_icon_search(tx as f32 + 13.0, 22.0, 10.0, tc),
             }
             self.canvas.draw_text(&name, tx + 22, 10, 46, 24, tc, 0, false);
+        }
+        if self.cfg.show_net_speed {
+            self.draw_net_speed_badge(w - 126, 8, 54, 28);
         }
         if self.is_hover(w - 68, 10, 30, 24) {
             self.canvas.fill_rounded_rect(
@@ -2585,9 +2686,7 @@ impl AppState {
                 HudKind::PomoAlert => {
                     if (164..=222).contains(&x) && (11..=39).contains(&y) {
                         self.pomo_running = true;
-                        unsafe {
-                            let _ = SetTimer(self.hwnd, TIMER_POMO, 1000, None);
-                        }
+                        sys::set_timer(self.hwnd, TIMER_POMO, 1000);
                         self.set_mode(NotchMode::Collapsed);
                     } else {
                         self.set_mode(NotchMode::Collapsed);
@@ -2597,9 +2696,7 @@ impl AppState {
                 HudKind::UpdateReady => {
                     if (174..=238).contains(&x) && (11..=39).contains(&y) {
                         updater::apply_staged_update(true);
-                        unsafe {
-                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.hwnd);
-                        }
+                        sys::destroy_window(self.hwnd);
                     } else {
                         self.set_mode(NotchMode::Collapsed);
                     }
@@ -2828,12 +2925,10 @@ impl AppState {
                     } else if (174..=202).contains(&y) {
                         if (26..=116).contains(&x) {
                             self.pomo_running = !self.pomo_running;
-                            unsafe {
-                                if self.pomo_running {
-                                    let _ = SetTimer(self.hwnd, TIMER_POMO, 1000, None);
-                                } else {
-                                    let _ = KillTimer(self.hwnd, TIMER_POMO);
-                                }
+                            if self.pomo_running {
+                                sys::set_timer(self.hwnd, TIMER_POMO, 1000);
+                            } else {
+                                sys::kill_timer(self.hwnd, TIMER_POMO);
                             }
                             self.render();
                         } else if (124..=212).contains(&x) {
@@ -3143,9 +3238,7 @@ impl AppState {
             self.ask_input.clear();
             self.ask_cursor = 0;
             self.set_mode(NotchMode::Collapsed);
-            unsafe {
-                let _ = LockWorkStation();
-            }
+            sys::lock_workstation();
             return;
         }
         if low == "/help" || low == "/?" {
@@ -3208,9 +3301,7 @@ impl AppState {
                 self.cfg.save();
                 self.set_pomo_phase(PomoPhase::Focus);
                 self.pomo_running = true;
-                unsafe {
-                    let _ = SetTimer(self.hwnd, TIMER_POMO, 1000, None);
-                }
+                sys::set_timer(self.hwnd, TIMER_POMO, 1000);
                 self.ask_input.clear();
                 self.ask_cursor = 0;
                 self.ask_answer = format!("Started {}m Focus timer.", self.cfg.pomo_focus_min);
@@ -3221,9 +3312,7 @@ impl AppState {
         if let Some((secs, lbl)) = calc::parse_quick_timer(&q) {
             self.quick_timer_secs = secs;
             self.quick_timer_label = lbl.clone();
-            unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_QUICK, 1000, None);
-            }
+            sys::set_timer(self.hwnd, TIMER_QUICK, 1000);
             self.ask_input.clear();
             self.ask_cursor = 0;
             self.ask_answer = format!("Quick timer started: {} ({}s)", lbl, secs);
@@ -3353,6 +3442,7 @@ impl AppState {
     }
 }
 
+#[cfg(windows)]
 fn enumerate_monitors() -> Vec<(Option<HMONITOR>, RECT)> {
     unsafe extern "system" fn cb(
         hmon: HMONITOR,
@@ -3392,6 +3482,22 @@ fn enumerate_monitors() -> Vec<(Option<HMONITOR>, RECT)> {
         ));
     }
     list
+}
+
+#[cfg(not(windows))]
+fn enumerate_monitors() -> Vec<(Option<HMONITOR>, RECT)> {
+    #[cfg(target_os = "linux")]
+    return linux_host::enumerate_monitors();
+    #[cfg(not(target_os = "linux"))]
+    vec![(
+        None,
+        RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+    )]
 }
 
 fn pick_target_monitor(list: &[(Option<HMONITOR>, RECT)], idx: u8) -> (Option<HMONITOR>, RECT) {
@@ -3463,10 +3569,10 @@ fn clamp_to_monitors(monitors: &[RECT], raw_x: i32, raw_y: i32, pw: i32, ph: i32
 }
 
 fn shelf_cache_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    config::config_path()
+        .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Notchi")
         .join("shelf")
 }
 
@@ -3477,6 +3583,12 @@ fn delete_if_shelf_cache(p: &std::path::Path) {
     }
 }
 
+#[cfg(not(windows))]
+fn toggle_pin_window(_target: HWND) -> Option<(String, bool)> {
+    None
+}
+
+#[cfg(windows)]
 fn toggle_pin_window(target: HWND) -> Option<(String, bool)> {
     unsafe {
         if target.0.is_null() || !IsWindow(target).as_bool() {
@@ -3523,20 +3635,32 @@ fn toggle_pin_window(target: HWND) -> Option<(String, bool)> {
 }
 
 fn open_shell(target: &str) {
-    let op: Vec<u16> = "open\0".encode_utf16().collect();
-    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(op.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOW,
-        );
+    #[cfg(windows)]
+    {
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOW,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(target).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
 }
 
+#[cfg(windows)]
 unsafe fn ensure_topmost(hwnd: HWND) {
     let _ = SetWindowPos(
         hwnd,
@@ -3549,6 +3673,7 @@ unsafe fn ensure_topmost(hwnd: HWND) {
     );
 }
 
+#[cfg(windows)]
 unsafe fn is_real_fullscreen(hwnd: HWND) -> bool {
     if let Ok(state) = SHQueryUserNotificationState() {
         if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
@@ -3606,6 +3731,7 @@ unsafe fn is_real_fullscreen(hwnd: HWND) -> bool {
         && rc.bottom >= mi.rcMonitor.bottom
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     _event: u32,
@@ -3637,6 +3763,7 @@ unsafe extern "system" fn win_event_proc(
     }
 }
 
+#[cfg(windows)]
 fn is_clipboard_sensitive(cf_excl: u32, cf_hist: u32) -> bool {
     unsafe {
         if cf_excl != 0 && IsClipboardFormatAvailable(cf_excl).is_ok() {
@@ -3658,6 +3785,37 @@ fn is_clipboard_sensitive(cf_excl: u32, cf_hist: u32) -> bool {
     }
 }
 
+#[cfg(not(windows))]
+fn read_clipboard_text() -> Option<String> {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("pbpaste").output().ok()?;
+        return out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(out) = Command::new("wl-paste").arg("--no-newline").output() {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+        if let Ok(out) = Command::new("xclip")
+            .args(["-o", "-selection", "clipboard"])
+            .output()
+        {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
 fn read_clipboard_text() -> Option<String> {
     unsafe {
         if OpenClipboard(None).is_err() {
@@ -3687,6 +3845,7 @@ fn lparam_to_logical(lparam: LPARAM, scale: f32) -> (i32, i32) {
     (x, y)
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if unsafe { (*std::ptr::addr_of!(APP)).is_some() }
         && msg == app().taskbar_created_msg
@@ -3852,7 +4011,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 TIMER_TRIM => {
                     let _ = KillTimer(hwnd, TIMER_TRIM);
-                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                    st.canvas.trim_memory();
+                    sys::trim_memory();
+                }
+                TIMER_NET => {
+                    if st.cfg.show_net_speed && !st.hidden_fs && st.sample_net_speed() {
+                        st.render();
+                    }
                 }
                 TIMER_CAPS => {
                     let caps = (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0;
@@ -4769,6 +4934,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     st.set_pomo_phase(st.pomo_phase);
                 }
                 st.sync_lyrics_timer();
+                st.sync_net_timer();
                 if st.mode == NotchMode::Collapsed {
                     st.set_mode(NotchMode::Collapsed);
                 } else {
@@ -4835,6 +5001,17 @@ fn self_cycle_lines(cur: u8) -> u8 {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn main() {
+    linux_host::run();
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn main() {
+    let (_cfg, _) = Config::load();
+}
+
+#[cfg(windows)]
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -4966,6 +5143,10 @@ fn main() {
             media: MediaState::default(),
             lyrics: LyricsData::default(),
             lyrics_timer_on: false,
+            net_sampler: net::NetSampler::default(),
+            net_timer_on: false,
+            net_up_text: "↑ 0 B/s".to_string(),
+            net_down_text: "↓ 0 B/s".to_string(),
             last_lyric_idx: None,
             lyric_anim: 1.0,
             shelf_files: saved_shelf,
@@ -5026,6 +5207,7 @@ fn main() {
         let _ = SetTimer(hwnd, TIMER_TRIM, 3000, None);
         let _ = SetTimer(hwnd, TIMER_MINUTE, 60_000, None);
         let _ = SetTimer(hwnd, TIMER_CAPS, 350, None);
+        app().sync_net_timer();
         if is_first_run {
             app().onboarding_step = 1;
             app().set_mode(NotchMode::Expanded);
@@ -5118,6 +5300,7 @@ mod tests {
 
     #[test]
     #[ignore]
+    #[cfg(windows)]
     fn export_real_app_screenshots() {
         i18n::set_lang("en");
         let scale = 2.0f32;
@@ -5187,6 +5370,10 @@ mod tests {
                 is_synced: true,
             },
             lyrics_timer_on: false,
+            net_sampler: net::NetSampler::default(),
+            net_timer_on: false,
+            net_up_text: "↑ 0 B/s".to_string(),
+            net_down_text: "↓ 0 B/s".to_string(),
             last_lyric_idx: Some(1),
             lyric_anim: 1.0,
             shelf_files: vec![
@@ -5233,7 +5420,7 @@ mod tests {
             has_battery: true,
             cf_exclude_mon: 0,
             cf_can_history: 0,
-            tray_icon: windows::Win32::UI::WindowsAndMessaging::HICON::default(),
+            tray_icon: HICON::default(),
             taskbar_created_msg: 0,
             hidden_fs: false,
             mic_active: false,

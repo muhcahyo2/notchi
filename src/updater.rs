@@ -1,25 +1,23 @@
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::Mutex;
+#[cfg(windows)]
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
-use windows::Win32::Security::Cryptography::{
-    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
-    BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE,
-    BCRYPT_SHA256_ALGORITHM,
-};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_UPDATE_READY: u32 = 0x800A;
 pub const WM_APP_UPDATE_STATUS: u32 = 0x800C;
 const GITHUB_REPO: &str = "muhcahyo2/notchi";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug)]
@@ -51,9 +49,7 @@ fn set_status(hwnd_raw: usize, msg: String) {
     if let Ok(mut g) = UPDATE_STATUS.lock() {
         *g = Some(msg);
     }
-    unsafe {
-        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_STATUS, None, None);
-    }
+    crate::sys::notify_ui(hwnd_raw, WM_APP_UPDATE_STATUS);
 }
 
 pub fn start_check(hwnd_raw: usize) {
@@ -70,9 +66,7 @@ pub fn start_check(hwnd_raw: usize) {
             if let Ok(mut g) = PENDING_UPDATE.lock() {
                 *g = Some(info);
             }
-            unsafe {
-                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_READY, None, None);
-            }
+            crate::sys::notify_ui(hwnd_raw, WM_APP_UPDATE_READY);
         }
     });
 }
@@ -96,9 +90,7 @@ pub fn check_now_async(hwnd_raw: usize) {
                     *g = Some(info);
                 }
                 set_status(hwnd_raw, format!("Update v{} ready!", ver));
-                unsafe {
-                    let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_UPDATE_READY, None, None);
-                }
+                crate::sys::notify_ui(hwnd_raw, WM_APP_UPDATE_READY);
             }
             CheckOutcome::UpToDate => {
                 set_status(
@@ -117,10 +109,11 @@ pub fn check_now_async(hwnd_raw: usize) {
 }
 
 fn update_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
+    crate::config::config_path()
+        .parent()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Notchi").join("update")
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("update")
 }
 
 fn check_and_stage() -> CheckOutcome {
@@ -178,6 +171,13 @@ fn check_and_stage() -> CheckOutcome {
 }
 
 /// Applies the staged update after this process exits, optionally relaunching Notchi.
+#[cfg(not(windows))]
+pub fn apply_staged_update(_relaunch: bool) -> bool {
+    false
+}
+
+/// Applies the staged update after this process exits, optionally relaunching Notchi.
+#[cfg(windows)]
 pub fn apply_staged_update(relaunch: bool) -> bool {
     let info = match PENDING_UPDATE.lock().ok().and_then(|mut g| g.take()) {
         Some(i) => i,
@@ -320,39 +320,86 @@ fn extract_json_string_after(s: &str, key: &str) -> Option<String> {
 }
 
 fn sha256_hex(data: &[u8]) -> Option<String> {
-    unsafe {
-        let mut alg = BCRYPT_ALG_HANDLE::default();
-        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, None, Default::default())
-            .is_err()
-        {
-            return None;
-        }
-        let mut hash = BCRYPT_HASH_HANDLE::default();
-        let ok_create =
-            BCryptCreateHash(alg, &mut hash, None, None, 0).is_ok();
-        let mut digest = [0u8; 32];
-        let ok_finish = ok_create
-            && BCryptHashData(hash, data, 0).is_ok()
-            && BCryptFinishHash(hash, &mut digest, 0).is_ok();
-        if !hash.0.is_null() {
-            let _ = BCryptDestroyHash(hash);
-        }
-        let _ = BCryptCloseAlgorithmProvider(alg, 0);
-        if !ok_finish {
-            return None;
-        }
-        let mut out = String::with_capacity(64);
-        for b in digest {
-            out.push_str(&format!("{:02x}", b));
-        }
-        Some(out)
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
     }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (st, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *st = st.wrapping_add(add);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{:08x}", word));
+    }
+    Some(out)
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn split_https_url(url: &str) -> Option<(&str, &str)> {
     let rest = url.strip_prefix("https://")?;
     match rest.find('/') {
@@ -361,6 +408,7 @@ fn split_https_url(url: &str) -> Option<(&str, &str)> {
     }
 }
 
+#[cfg(windows)]
 fn http_get_https(url: &str, extra_headers: Option<&str>) -> Option<Vec<u8>> {
     let (host, path) = split_https_url(url)?;
     let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
@@ -459,6 +507,19 @@ fn http_get_https(url: &str, extra_headers: Option<&str>) -> Option<Vec<u8>> {
             Some(resp)
         }
     }
+}
+
+#[cfg(unix)]
+fn http_get_https(url: &str, extra_headers: Option<&str>) -> Option<Vec<u8>> {
+    let mut hdrs = Vec::new();
+    if let Some(raw) = extra_headers {
+        for line in raw.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                hdrs.push((k.trim(), v.trim()));
+            }
+        }
+    }
+    crate::sys::unix_http_request("GET", url, &hdrs, None, 30).ok()
 }
 
 #[cfg(test)]

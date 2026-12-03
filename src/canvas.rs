@@ -1,5 +1,8 @@
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
     SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER,
@@ -7,9 +10,12 @@ use windows::Win32::Graphics::Gdi::{
     DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, OUT_TT_PRECIS, SRCCOPY, TRANSPARENT,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+#[cfg(windows)]
 const AC_SRC_OVER: u8 = 0;
+#[cfg(windows)]
 const AC_SRC_ALPHA: u8 = 1;
 
 #[derive(Clone, Copy)]
@@ -29,6 +35,7 @@ impl Color {
     }
 }
 
+#[cfg(windows)]
 pub struct DibSurface {
     hdc: HDC,
     hbmp: HBITMAP,
@@ -37,6 +44,7 @@ pub struct DibSurface {
     pub h: i32,
 }
 
+#[cfg(windows)]
 impl DibSurface {
     pub fn new(w: i32, h: i32) -> Self {
         unsafe {
@@ -101,6 +109,7 @@ impl DibSurface {
     }
 }
 
+#[cfg(windows)]
 impl Drop for DibSurface {
     fn drop(&mut self) {
         unsafe {
@@ -114,39 +123,119 @@ impl Drop for DibSurface {
     }
 }
 
+#[cfg(unix)]
+pub struct DibSurface {
+    buf: Vec<u8>,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[cfg(unix)]
+impl DibSurface {
+    pub fn new(w: i32, h: i32) -> Self {
+        let mut s = Self {
+            buf: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+        s.resize(w.max(1), h.max(1));
+        s
+    }
+
+    pub fn resize(&mut self, w: i32, h: i32) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let needed = (w as usize) * (h as usize) * 4;
+        self.w = w;
+        self.h = h;
+        if self.buf.len() != needed {
+            self.buf.resize(needed, 0);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.fill(0);
+    }
+
+    pub fn shrink_to_current(&mut self) {
+        self.buf.shrink_to_fit();
+    }
+
+    #[inline(always)]
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+
+    #[inline(always)]
+    pub fn pixels(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
 pub struct Canvas {
     main: DibSurface,
+    #[cfg(windows)]
     text_scratch: DibSurface,
     pub scale: f32,
     pub font_scale: f32,
+    #[cfg(windows)]
     font_sm: HFONT,
+    #[cfg(windows)]
     font_md: HFONT,
+    #[cfg(windows)]
     font_md_bold: HFONT,
+    #[cfg(windows)]
     font_lg_bold: HFONT,
+    #[cfg(windows)]
     font_xl_bold: HFONT,
 }
 
 impl Canvas {
     #[cfg(test)]
     pub fn snapshot_bgra(&self) -> (i32, i32, Vec<u8>) {
-        let len = (self.main.w * self.main.h * 4).max(0) as usize;
-        if self.main.bits.is_null() || len == 0 {
-            return (0, 0, Vec::new());
+        #[cfg(windows)]
+        {
+            let len = (self.main.w * self.main.h * 4).max(0) as usize;
+            if self.main.bits.is_null() || len == 0 {
+                return (0, 0, Vec::new());
+            }
+            let slice = unsafe { std::slice::from_raw_parts(self.main.bits, len) };
+            (self.main.w, self.main.h, slice.to_vec())
         }
-        let slice = unsafe { std::slice::from_raw_parts(self.main.bits, len) };
-        (self.main.w, self.main.h, slice.to_vec())
+        #[cfg(unix)]
+        {
+            (self.main.w, self.main.h, self.main.buf.clone())
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn pixels_bgra(&self) -> (&[u8], i32, i32) {
+        (self.main.pixels(), self.main.w, self.main.h)
+    }
+
+    pub fn trim_memory(&mut self) {
+        #[cfg(unix)]
+        {
+            self.main.shrink_to_current();
+        }
     }
 
     pub fn new(w: i32, h: i32) -> Self {
         Self {
             main: DibSurface::new(w, h),
+            #[cfg(windows)]
             text_scratch: DibSurface::new(w, 64),
             scale: 1.0,
             font_scale: 1.0,
+            #[cfg(windows)]
             font_sm: make_font(13, false),
+            #[cfg(windows)]
             font_md: make_font(15, false),
+            #[cfg(windows)]
             font_md_bold: make_font(15, true),
+            #[cfg(windows)]
             font_lg_bold: make_font(19, true),
+            #[cfg(windows)]
             font_xl_bold: make_font(24, true),
         }
     }
@@ -170,20 +259,23 @@ impl Canvas {
     }
 
     fn rebuild_fonts(&mut self) {
-        unsafe {
-            let _ = DeleteObject(self.font_sm);
-            let _ = DeleteObject(self.font_md);
-            let _ = DeleteObject(self.font_md_bold);
-            let _ = DeleteObject(self.font_lg_bold);
-            let _ = DeleteObject(self.font_xl_bold);
+        #[cfg(windows)]
+        {
+            unsafe {
+                let _ = DeleteObject(self.font_sm);
+                let _ = DeleteObject(self.font_md);
+                let _ = DeleteObject(self.font_md_bold);
+                let _ = DeleteObject(self.font_lg_bold);
+                let _ = DeleteObject(self.font_xl_bold);
+            }
+            let s = self.scale * self.font_scale;
+            let sc = |px: i32| ((px as f32) * s).round().max(8.0) as i32;
+            self.font_sm = make_font(sc(13), false);
+            self.font_md = make_font(sc(15), false);
+            self.font_md_bold = make_font(sc(15), true);
+            self.font_lg_bold = make_font(sc(19), true);
+            self.font_xl_bold = make_font(sc(24), true);
         }
-        let s = self.scale * self.font_scale;
-        let sc = |px: i32| ((px as f32) * s).round().max(8.0) as i32;
-        self.font_sm = make_font(sc(13), false);
-        self.font_md = make_font(sc(15), false);
-        self.font_md_bold = make_font(sc(15), true);
-        self.font_lg_bold = make_font(sc(19), true);
-        self.font_xl_bold = make_font(sc(24), true);
     }
 
     pub fn begin(&mut self, w: i32, h: i32) {
@@ -203,6 +295,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(windows)]
     pub fn blit_to_hdc(&self, dst_hdc: HDC) {
         unsafe {
             let _ = BitBlt(
@@ -735,6 +828,7 @@ impl Canvas {
         }
     }
 
+    #[cfg(windows)]
     fn measure_text_px(&self, text: &str, size: u8) -> i32 {
         if text.is_empty() {
             return 0;
@@ -765,6 +859,22 @@ impl Canvas {
         rc.right - rc.left
     }
 
+    #[cfg(unix)]
+    fn measure_text_px(&self, text: &str, size: u8) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
+        let px_size = match size {
+            0 => 11.5,
+            2 | 1 => 13.0,
+            3 => 16.5,
+            _ => 21.0,
+        } * (self.scale as f64)
+            * (self.font_scale as f64);
+        let bold = matches!(size, 2 | 3 | 4);
+        unix_text::measure_text(text, px_size, bold)
+    }
+
     pub fn draw_text(
         &mut self,
         text: &str,
@@ -792,6 +902,7 @@ impl Canvas {
         self.draw_text_ex(text, x, y, w, h, c, size, false, true);
     }
 
+    #[cfg(windows)]
     fn draw_text_ex(
         &mut self,
         text: &str,
@@ -883,6 +994,48 @@ impl Canvas {
         }
     }
 
+    #[cfg(unix)]
+    fn draw_text_ex(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        c: Color,
+        size: u8,
+        wrap: bool,
+        center: bool,
+    ) {
+        let s = self.scale;
+        let x = ((x as f32) * s).round() as i32;
+        let y = ((y as f32) * s).round() as i32;
+        let w = ((w as f32) * s).round() as i32;
+        let h = ((h as f32) * s).round() as i32;
+        if text.is_empty() || w <= 2 || h <= 2 {
+            return;
+        }
+        let sw = w.min(self.main.w - x).max(1);
+        let sh = h.min(self.main.h - y).max(1);
+        if x >= self.main.w || y >= self.main.h || x + sw <= 0 || y + sh <= 0 {
+            return;
+        }
+        let px_size = match size {
+            0 => 11.5,
+            2 | 1 => 13.0,
+            3 => 16.5,
+            _ => 21.0,
+        } * (self.scale as f64)
+            * (self.font_scale as f64);
+        let bold = matches!(size, 2 | 3 | 4);
+
+        let main_w = self.main.w;
+        let main_h = self.main.h;
+        let dst_buf = self.main.pixels_mut();
+        unix_text::render_text(dst_buf, main_w, main_h, text, x, y, sw, sh, c, px_size, bold, wrap, center);
+    }
+
+    #[cfg(windows)]
     pub fn present(&self, hwnd: HWND, screen_x: i32, screen_y: i32) {
         unsafe {
             let pt_dst = POINT {
@@ -913,8 +1066,17 @@ impl Canvas {
             );
         }
     }
+
+    #[cfg(unix)]
+    pub fn present(&self, _hwnd: crate::sys::HWND, screen_x: i32, screen_y: i32) {
+        #[cfg(target_os = "linux")]
+        crate::linux_host::present_notch(self, screen_x, screen_y);
+        #[cfg(not(target_os = "linux"))]
+        let _ = (screen_x, screen_y);
+    }
 }
 
+#[cfg(windows)]
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
@@ -927,6 +1089,7 @@ impl Drop for Canvas {
     }
 }
 
+#[cfg(windows)]
 fn make_font(height: i32, bold: bool) -> HFONT {
     let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
     unsafe {
@@ -949,7 +1112,250 @@ fn make_font(height: i32, bold: bool) -> HFONT {
     }
 }
 
-#[cfg(test)]
+#[cfg(unix)]
+mod unix_text {
+    use super::{Canvas, Color};
+    use core::ffi::{c_char, c_double, c_int, c_uchar, c_void};
+    use std::ffi::CString;
+    use std::sync::OnceLock;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct TextExtents {
+        x_bearing: c_double,
+        y_bearing: c_double,
+        width: c_double,
+        height: c_double,
+        x_advance: c_double,
+        y_advance: c_double,
+    }
+
+    struct CairoApi {
+        image_surface_create_for_data:
+            unsafe extern "C" fn(*mut c_uchar, c_int, c_int, c_int, c_int) -> *mut c_void,
+        surface_destroy: unsafe extern "C" fn(*mut c_void),
+        create: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+        destroy: unsafe extern "C" fn(*mut c_void),
+        select_font_face: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, c_int),
+        set_font_size: unsafe extern "C" fn(*mut c_void, c_double),
+        set_source_rgba: unsafe extern "C" fn(*mut c_void, c_double, c_double, c_double, c_double),
+        text_extents: unsafe extern "C" fn(*mut c_void, *const c_char, *mut TextExtents),
+        move_to: unsafe extern "C" fn(*mut c_void, c_double, c_double),
+        show_text: unsafe extern "C" fn(*mut c_void, *const c_char),
+    }
+
+    unsafe impl Send for CairoApi {}
+    unsafe impl Sync for CairoApi {}
+
+    static CAIRO: OnceLock<Option<CairoApi>> = OnceLock::new();
+
+    fn api() -> Option<&'static CairoApi> {
+        CAIRO
+            .get_or_init(|| unsafe {
+                let candidates = [
+                    b"libcairo.so.2\0".as_ptr(),
+                    b"libcairo.2.dylib\0".as_ptr(),
+                ];
+                let mut handle = std::ptr::null_mut();
+                for cand in candidates {
+                    handle = libc::dlopen(cand as *const c_char, libc::RTLD_LAZY | libc::RTLD_LOCAL);
+                    if !handle.is_null() {
+                        break;
+                    }
+                }
+                if handle.is_null() {
+                    return None;
+                }
+                macro_rules! sym {
+                    ($name:literal) => {{
+                        let p = libc::dlsym(handle, concat!($name, "\0").as_ptr() as *const c_char);
+                        if p.is_null() {
+                            return None;
+                        }
+                        std::mem::transmute(p)
+                    }};
+                }
+                Some(CairoApi {
+                    image_surface_create_for_data: sym!("cairo_image_surface_create_for_data"),
+                    surface_destroy: sym!("cairo_surface_destroy"),
+                    create: sym!("cairo_create"),
+                    destroy: sym!("cairo_destroy"),
+                    select_font_face: sym!("cairo_select_font_face"),
+                    set_font_size: sym!("cairo_set_font_size"),
+                    set_source_rgba: sym!("cairo_set_source_rgba"),
+                    text_extents: sym!("cairo_text_extents"),
+                    move_to: sym!("cairo_move_to"),
+                    show_text: sym!("cairo_show_text"),
+                })
+            })
+            .as_ref()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure_text(text: &str, px_size: f64, bold: bool) -> i32 {
+        let Some(cairo) = api() else {
+            return (text.chars().count() as i32) * 6;
+        };
+        let Ok(c_text) = CString::new(text.replace('\0', "")) else {
+            return 0;
+        };
+        unsafe {
+            let mut scratch = [0u8; 16];
+            let surf = (cairo.image_surface_create_for_data)(scratch.as_mut_ptr(), 2, 4, 4, 4);
+            if surf.is_null() {
+                return 0;
+            }
+            let mut adv = 0.0;
+            let cr = (cairo.create)(surf);
+            if !cr.is_null() {
+                (cairo.select_font_face)(
+                    cr,
+                    b"sans-serif\0".as_ptr() as *const c_char,
+                    0,
+                    if bold { 1 } else { 0 },
+                );
+                (cairo.set_font_size)(cr, px_size);
+                let mut ext = TextExtents::default();
+                (cairo.text_extents)(cr, c_text.as_ptr(), &mut ext);
+                adv = ext.x_advance;
+                (cairo.destroy)(cr);
+            }
+            (cairo.surface_destroy)(surf);
+            adv.round() as i32
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_text(
+        dst_buf: &mut [u8],
+        main_w: i32,
+        main_h: i32,
+        text: &str,
+        x: i32,
+        y: i32,
+        sw: i32,
+        sh: i32,
+        c: Color,
+        px_size: f64,
+        bold: bool,
+        _wrap: bool,
+        center: bool,
+    ) {
+        let Some(cairo) = api() else {
+            fallback_tiny_text(dst_buf, main_w, main_h, text, x, y, sw, sh, c, center);
+            return;
+        };
+
+        let mut scratch = vec![0u8; (sw as usize) * (sh as usize) * 4];
+        let Ok(c_text) = CString::new(text.replace('\0', "")) else {
+            return;
+        };
+
+        unsafe {
+            // CAIRO_FORMAT_A8 = 2 (1 byte per pixel coverage, 4-byte aligned stride!)
+            let stride = (sw + 3) & !3;
+            scratch.resize((stride as usize) * (sh as usize), 0);
+            let surf = (cairo.image_surface_create_for_data)(
+                scratch.as_mut_ptr(),
+                2, // CAIRO_FORMAT_A8
+                sw,
+                sh,
+                stride,
+            );
+            if surf.is_null() {
+                return;
+            }
+            let cr = (cairo.create)(surf);
+            if !cr.is_null() {
+                (cairo.select_font_face)(
+                    cr,
+                    b"sans-serif\0".as_ptr() as *const c_char,
+                    0,
+                    if bold { 1 } else { 0 },
+                );
+                (cairo.set_font_size)(cr, px_size);
+                (cairo.set_source_rgba)(cr, 1.0, 1.0, 1.0, 1.0);
+
+                let mut ext = TextExtents::default();
+                (cairo.text_extents)(cr, c_text.as_ptr(), &mut ext);
+                let tx = if center {
+                    ((sw as f64 - ext.width) * 0.5 - ext.x_bearing).max(0.0)
+                } else {
+                    0.0
+                };
+                let ty = (sh as f64 + px_size * 0.76) * 0.5;
+                (cairo.move_to)(cr, tx, ty);
+                (cairo.show_text)(cr, c_text.as_ptr());
+                (cairo.destroy)(cr);
+            }
+            (cairo.surface_destroy)(surf);
+
+            for sy in 0..sh {
+                let dy = y + sy;
+                if dy < 0 || dy >= main_h {
+                    continue;
+                }
+                let row_off = (sy * stride) as usize;
+                for sx in 0..sw {
+                    let dx = x + sx;
+                    if dx < 0 || dx >= main_w {
+                        continue;
+                    }
+                    let lum = scratch[row_off + sx as usize];
+                    if lum > 0 {
+                        let cov = ((lum as u32 * c.a as u32 + 127) / 255) as u8;
+                        let didx = ((dy * main_w + dx) * 4) as usize;
+                        Canvas::blend_pixel(&mut dst_buf[didx..didx + 4], c.r, c.g, c.b, cov);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fallback_tiny_text(
+        dst_buf: &mut [u8],
+        main_w: i32,
+        main_h: i32,
+        text: &str,
+        x: i32,
+        y: i32,
+        sw: i32,
+        sh: i32,
+        c: Color,
+        center: bool,
+    ) {
+        let count = text.chars().count() as i32;
+        let total_w = count * 6;
+        let start_x = if center { x + ((sw - total_w) / 2).max(0) } else { x };
+        let cy = y + (sh / 2) - 3;
+        for (i, ch) in text.chars().enumerate() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            let gx = start_x + (i as i32) * 6;
+            if gx + 4 > x + sw {
+                break;
+            }
+            for py in 0..6 {
+                let dy = cy + py;
+                if dy < 0 || dy >= main_h {
+                    continue;
+                }
+                for px in 0..4 {
+                    let dx = gx + px;
+                    if dx < 0 || dx >= main_w {
+                        continue;
+                    }
+                    let didx = ((dy * main_w + dx) * 4) as usize;
+                    Canvas::blend_pixel(&mut dst_buf[didx..didx + 4], c.r, c.g, c.b, c.a);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
 pub fn save_bgra_png(path: &std::path::Path, w: i32, h: i32, bgra: &[u8]) -> bool {
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat};
     use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};

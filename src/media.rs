@@ -1,21 +1,5 @@
 use std::sync::{mpsc, Mutex};
 use std::time::Instant;
-use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
-    ColorManagementMode, ExifOrientationMode,
-};
-use windows::Media::Control::{
-    CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
-    GlobalSystemMediaTransportControlsSessionManager,
-    GlobalSystemMediaTransportControlsSessionMediaProperties,
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
-    PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
-};
-use windows::Storage::Streams::{Buffer, DataReader};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_MEDIA: u32 = 0x8001;
 pub const ART_SIZE: u32 = 44;
@@ -71,6 +55,26 @@ static STATE: Mutex<MediaState> = Mutex::new(MediaState {
 pub fn get_state() -> MediaState {
     STATE.lock().map(|g| g.clone()).unwrap_or_default()
 }
+
+#[cfg(windows)]
+mod imp {
+use super::*;
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
+    ColorManagementMode, ExifOrientationMode,
+};
+use windows::Media::Control::{
+    CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
+    PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
+};
+use windows::Storage::Streams::{Buffer, DataReader};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 fn decode_thumbnail(
     props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
@@ -221,6 +225,84 @@ pub fn start(hwnd_raw: usize) -> mpsc::Sender<MediaCmd> {
                         let _ = sess.TryChangePlaybackPositionAsync((ms * 10_000) as i64);
                     }
                 }
+            }
+        }
+    });
+    tx
+}
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+pub fn start(hwnd_raw: usize) -> mpsc::Sender<MediaCmd> {
+    let (tx, rx) = mpsc::channel::<MediaCmd>();
+    std::thread::spawn(move || {
+        use std::process::Command;
+        use std::time::Duration;
+
+        loop {
+            if let Ok(out) = Command::new("playerctl")
+                .args([
+                    "metadata",
+                    "--format",
+                    "{{status}}|{{artist}}|{{title}}|{{position}}|{{mpris:length}}",
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout);
+                    let mut p = s.trim().splitn(5, '|');
+                    let status = p.next().unwrap_or("");
+                    let artist = p.next().unwrap_or("").to_string();
+                    let title = p.next().unwrap_or("").to_string();
+                    let pos_us = p.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    let dur_us = p.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    let playing = status.eq_ignore_ascii_case("Playing");
+                    let has = !title.is_empty() || !artist.is_empty();
+                    let mut changed = false;
+                    if let Ok(mut g) = STATE.lock() {
+                        if g.title != title || g.artist != artist || g.is_playing != playing || g.has_session != has {
+                            changed = true;
+                        }
+                        g.title = title;
+                        g.artist = artist;
+                        g.is_playing = playing;
+                        g.has_session = has;
+                        g.position_ms = pos_us / 1000;
+                        g.duration_ms = dur_us / 1000;
+                        g.updated_at = Some(Instant::now());
+                    }
+                    if changed {
+                        crate::sys::notify_ui(hwnd_raw, WM_APP_MEDIA);
+                    }
+                }
+            }
+
+            match rx.recv_timeout(Duration::from_millis(1200)) {
+                Ok(cmd) => {
+                    match cmd {
+                        MediaCmd::Prev => {
+                            let _ = Command::new("playerctl").arg("previous").status();
+                        }
+                        MediaCmd::PlayPause => {
+                            let _ = Command::new("playerctl").arg("play-pause").status();
+                        }
+                        MediaCmd::Next => {
+                            let _ = Command::new("playerctl").arg("next").status();
+                        }
+                        MediaCmd::Seek(ms) => {
+                            let secs = (ms as f64) / 1000.0;
+                            let _ = Command::new("playerctl")
+                                .args(["position", &format!("{:.2}", secs)])
+                                .status();
+                        }
+                    }
+                    crate::sys::notify_ui(hwnd_raw, WM_APP_MEDIA);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     });

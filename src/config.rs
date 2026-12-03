@@ -1,22 +1,48 @@
 use std::path::PathBuf;
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
 };
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-pub fn today_ymd() -> String {
+pub fn today_ymd_tuple() -> (i32, u32, u32) {
+    #[cfg(windows)]
     unsafe {
         let st = GetLocalTime();
-        format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+        (st.wYear as i32, st.wMonth as u32, st.wDay as u32)
+    }
+    #[cfg(unix)]
+    unsafe {
+        let mut t: libc::time_t = 0;
+        libc::time(&mut t);
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32)
     }
 }
 
+pub fn today_ymd() -> String {
+    let (y, m, d) = today_ymd_tuple();
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
 pub fn current_hm() -> (u16, u16) {
+    #[cfg(windows)]
     unsafe {
         let st = GetLocalTime();
         (st.wHour, st.wMinute)
+    }
+    #[cfg(unix)]
+    unsafe {
+        let mut t: libc::time_t = 0;
+        libc::time(&mut t);
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        (tm.tm_hour as u16, tm.tm_min as u16)
     }
 }
 
@@ -42,6 +68,8 @@ pub struct Config {
     pub show_shelf: bool,
     pub show_ask: bool,
     pub show_quick_dock: bool,
+    pub show_net_speed: bool,
+    pub net_unit_bits: bool,
     pub todos: Vec<(bool, String)>,
     pub pinned_clips: Vec<String>,
     pub saved_clips: Vec<String>,
@@ -100,6 +128,8 @@ impl Default for Config {
             show_shelf: true,
             show_ask: true,
             show_quick_dock: true,
+            show_net_speed: false,
+            net_unit_bits: false,
             todos: Vec::new(),
             pinned_clips: Vec::new(),
             saved_clips: Vec::new(),
@@ -137,10 +167,35 @@ impl Default for Config {
 }
 
 pub fn config_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Notchi").join("config.ini")
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("Notchi").join("config.ini")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("Library")
+            .join("Application Support")
+            .join("Notchi")
+            .join("config.ini")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".config")
+            });
+        base.join("notchi").join("config.ini")
+    }
 }
 
 fn esc_line(s: &str) -> String {
@@ -285,13 +340,15 @@ impl Config {
             self.ai_base_url
         ));
         out.push_str(&format!(
-            "show_media={}\nshow_focus={}\nshow_water={}\nshow_shelf={}\nshow_ask={}\nshow_quick_dock={}\n",
+            "show_media={}\nshow_focus={}\nshow_water={}\nshow_shelf={}\nshow_ask={}\nshow_quick_dock={}\nshow_net_speed={}\nnet_unit_bits={}\n",
             if self.show_media { "1" } else { "0" },
             if self.show_focus { "1" } else { "0" },
             if self.show_water { "1" } else { "0" },
             if self.show_shelf { "1" } else { "0" },
             if self.show_ask { "1" } else { "0" },
-            if self.show_quick_dock { "1" } else { "0" }
+            if self.show_quick_dock { "1" } else { "0" },
+            if self.show_net_speed { "1" } else { "0" },
+            if self.net_unit_bits { "1" } else { "0" }
         ));
         out.push_str(&format!(
             "pomo_focus_min={}\npomo_short_min={}\npomo_long_min={}\nfocus_today_min={}\nfocus_today_sessions={}\nfocus_date={}\n",
@@ -392,6 +449,8 @@ impl Config {
                     "show_shelf" => cfg.show_shelf = v == "1" || v == "true",
                     "show_ask" => cfg.show_ask = v == "1" || v == "true",
                     "show_quick_dock" => cfg.show_quick_dock = v == "1" || v == "true",
+                    "show_net_speed" => cfg.show_net_speed = v == "1" || v == "true",
+                    "net_unit_bits" => cfg.net_unit_bits = v == "1" || v == "true",
                     "pomo_focus_min" => cfg.pomo_focus_min = v.parse().unwrap_or(25).clamp(1, 90),
                     "pomo_short_min" => cfg.pomo_short_min = v.parse().unwrap_or(5).clamp(1, 30),
                     "pomo_long_min" => cfg.pomo_long_min = v.parse().unwrap_or(15).clamp(1, 60),
@@ -444,14 +503,44 @@ impl Config {
     }
 }
 
+#[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
 const VALUE_NAME: &str = "Notchi";
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(unix)]
+fn unix_autostart_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Library")
+            .join("LaunchAgents")
+            .join("com.notchi.app.plist")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".config")
+            })
+            .join("autostart")
+            .join("notchi.desktop")
+    }
+}
+
 pub fn is_autostart_enabled() -> bool {
+    #[cfg(windows)]
     unsafe {
         let mut hkey = HKEY::default();
         let sub = to_wide(RUN_SUBKEY);
@@ -471,9 +560,14 @@ pub fn is_autostart_enabled() -> bool {
         let _ = RegCloseKey(hkey);
         ok
     }
+    #[cfg(unix)]
+    {
+        unix_autostart_path().exists()
+    }
 }
 
 pub fn set_autostart(enable: bool) -> bool {
+    #[cfg(windows)]
     unsafe {
         let mut hkey = HKEY::default();
         let sub = to_wide(RUN_SUBKEY);
@@ -504,6 +598,30 @@ pub fn set_autostart(enable: bool) -> bool {
         let _ = RegCloseKey(hkey);
         ok
     }
+    #[cfg(unix)]
+    {
+        let path = unix_autostart_path();
+        if enable {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "notchi".to_string());
+            #[cfg(target_os = "macos")]
+            let content = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>com.notchi.app</string><key>ProgramArguments</key><array><string>{exe}</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
+            );
+            #[cfg(not(target_os = "macos"))]
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=Notchi\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n"
+            );
+            std::fs::write(path, content).is_ok()
+        } else {
+            let _ = std::fs::remove_file(path);
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +641,8 @@ mod tests {
             show_shelf: true,
             show_ask: true,
             show_quick_dock: false,
+            show_net_speed: true,
+            net_unit_bits: true,
             minimal_pill: true,
             hide_fullscreen: false,
             chimes_enabled: false,

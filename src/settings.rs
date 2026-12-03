@@ -1,7 +1,22 @@
+#[cfg(windows)]
 use crate::canvas::{Canvas, Color};
 use crate::config::{self, Config};
+#[cfg(windows)]
 use crate::i18n::{self, K};
 use std::sync::Mutex;
+
+pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8007;
+pub const WM_APP_WATER_TEST: u32 = 0x8008;
+
+static UPDATED_CFG: Mutex<Option<Config>> = Mutex::new(None);
+
+pub fn take_updated_config() -> Option<Config> {
+    UPDATED_CFG.lock().ok().and_then(|mut g| g.take())
+}
+
+#[cfg(windows)]
+mod imp {
+use super::*;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -23,8 +38,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_SYSMENU,
 };
 
-pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8007;
-pub const WM_APP_WATER_TEST: u32 = 0x8008;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const CF_UNICODETEXT: u32 = 13;
 
@@ -53,13 +66,8 @@ struct SettingsState {
     status_note: String,
 }
 
-static UPDATED_CFG: Mutex<Option<Config>> = Mutex::new(None);
 static mut SETTINGS_HWND: HWND = HWND(std::ptr::null_mut());
 static mut SETTINGS_STATE: Option<Box<SettingsState>> = None;
-
-pub fn take_updated_config() -> Option<Config> {
-    UPDATED_CFG.lock().ok().and_then(|mut g| g.take())
-}
 
 pub fn refresh() {
     unsafe {
@@ -222,6 +230,7 @@ impl SettingsState {
     fn max_scroll(&self) -> i32 {
         match self.cat {
             Category::General => 180,
+            Category::Modules => 120,
             _ => 0,
         }
     }
@@ -642,10 +651,17 @@ impl SettingsState {
                 self.draw_row_toggle(184, "File Shelf & Clipboard", "Drag files + clipboard history", self.cfg.show_shelf);
                 self.draw_row_toggle(240, "Ask (Calc, Units, AI)", "Offline math, /commands & AI", self.cfg.show_ask);
                 self.draw_row_toggle(296, "Quick Tools Dock", "Bottom bar: OCR, Shot, Color, Mic", self.cfg.show_quick_dock);
+                self.draw_row_toggle(352, "Network Speed (↑/↓)", "Always show live upload & download speed", self.cfg.show_net_speed);
+                self.draw_row_pill(
+                    408,
+                    "Speed Unit",
+                    "Choose B/s (KB/s, MB/s) or bps (Mbps)",
+                    if self.cfg.net_unit_bits { "bps" } else { "B/s" },
+                );
                 self.canvas.draw_text(
                     "At least one main tab stays enabled. Run /tour in Ask to reopen setup.",
                     166,
-                    358,
+                    466 - self.scroll_y,
                     364,
                     22,
                     Color::rgb(148, 163, 184),
@@ -893,7 +909,9 @@ impl SettingsState {
                         || (128..=176).contains(&sy)
                         || (184..=232).contains(&sy)
                         || (240..=288).contains(&sy)
-                        || (296..=344).contains(&sy))
+                        || (296..=344).contains(&sy)
+                        || (352..=400).contains(&sy)
+                        || (408..=456).contains(&sy))
             }
             Category::About => {
                 ((298..=330).contains(&sy)
@@ -1232,6 +1250,12 @@ impl SettingsState {
                 } else if (296..=344).contains(&y) {
                     self.cfg.show_quick_dock = !self.cfg.show_quick_dock;
                     self.notify_parent(hwnd);
+                } else if (352..=400).contains(&y) {
+                    self.cfg.show_net_speed = !self.cfg.show_net_speed;
+                    self.notify_parent(hwnd);
+                } else if (408..=456).contains(&y) {
+                    self.cfg.net_unit_bits = !self.cfg.net_unit_bits;
+                    self.notify_parent(hwnd);
                 }
             }
             Category::About => {
@@ -1477,3 +1501,26 @@ pub fn render_snapshot_bgra(scale: f32) -> (i32, i32, Vec<u8>) {
     st.render(560, 456);
     st.canvas.snapshot_bgra()
 }
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+mod imp {
+    use super::*;
+
+    pub fn refresh() {}
+
+    pub fn open(_parent_hwnd_raw: usize, cfg: Config) {
+        cfg.save();
+        let path = config::config_path();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&path).spawn();
+        #[cfg(not(target_os = "macos"))]
+        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+    }
+}
+
+#[cfg(unix)]
+pub use imp::*;

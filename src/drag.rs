@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod imp {
 use windows::core::{implement, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, S_OK};
 use windows::Win32::System::Com::IDataObject;
@@ -62,5 +64,19 @@ pub fn start_file_drag(path: &str) {
             ILFree(Some(parent_pidl));
         }
         ILFree(Some(full_pidl));
+    }
+}
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+pub fn start_file_drag(path: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(not(target_os = "macos"))]
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
     }
 }

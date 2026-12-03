@@ -1,17 +1,3 @@
-use crate::i18n::{self, K};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-};
-
 pub const WM_TRAY_ICON: u32 = 0x8005;
 pub const ID_TRAY_SETTINGS: usize = 1000;
 pub const ID_TRAY_ASK: usize = 1001;
@@ -32,6 +18,23 @@ pub const ID_TRAY_MIC: usize = 1015;
 pub const ID_TRAY_SHOT: usize = 1016;
 pub const ID_TRAY_AWAKE: usize = 1017;
 pub const ID_TRAY_PIN: usize = 1018;
+
+#[cfg(windows)]
+mod imp {
+use super::*;
+use crate::i18n::{self, K};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+};
 
 pub fn create_tray_icon() -> HICON {
     let mut color_bits = [0u32; 16 * 16];
@@ -183,3 +186,36 @@ pub fn show_menu(
         let _ = DestroyMenu(hmenu);
     }
 }
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+mod imp {
+    use crate::sys::{HICON, HWND};
+
+    pub fn create_tray_icon() -> HICON {
+        HICON::default()
+    }
+    pub fn add_tray(_hwnd: HWND, _icon: HICON) {}
+    pub fn update_tip(_hwnd: HWND, _text: &str) {}
+    pub fn remove_tray(_hwnd: HWND, _icon: HICON) {}
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_menu(
+        _hwnd: HWND,
+        _lyrics_on: bool,
+        _lyrics_lines: u8,
+        _opacity_pct: u8,
+        _water_on: bool,
+        _dnd_on: bool,
+        _keep_awake: bool,
+        _minimal: bool,
+        _hide_fs: bool,
+        _autostart: bool,
+    ) {
+    }
+}
+
+#[cfg(unix)]
+pub use imp::*;

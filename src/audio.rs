@@ -1,4 +1,17 @@
 use std::sync::atomic::{AtomicU32, Ordering};
+
+pub const WM_APP_VOLUME: u32 = 0x8002;
+
+static VOL_PACKED: AtomicU32 = AtomicU32::new(50);
+
+pub fn get_volume() -> (u32, bool) {
+    let v = VOL_PACKED.load(Ordering::Relaxed);
+    (v & 0xFF, (v & 0x100) != 0)
+}
+
+#[cfg(windows)]
+mod imp {
+use super::*;
 use std::sync::mpsc;
 use windows::core::{implement, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
@@ -20,15 +33,6 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-
-pub const WM_APP_VOLUME: u32 = 0x8002;
-
-static VOL_PACKED: AtomicU32 = AtomicU32::new(50);
-
-pub fn get_volume() -> (u32, bool) {
-    let v = VOL_PACKED.load(Ordering::Relaxed);
-    (v & 0xFF, (v & 0x100) != 0)
-}
 
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeCallback {
@@ -389,3 +393,51 @@ unsafe fn set_default_audio_endpoint(device_id: &str) -> bool {
     (unk_vtbl.Release)(raw);
     ok
 }
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+mod imp {
+    use super::*;
+    use std::process::Command;
+
+    pub fn start(_hwnd_raw: usize) {}
+
+    pub fn step_volume(delta_pct: i32) {
+        let cur = (VOL_PACKED.load(Ordering::Relaxed) & 0xFF) as i32;
+        let next = (cur + delta_pct).clamp(0, 100) as u32;
+        VOL_PACKED.store(next, Ordering::Relaxed);
+        let arg = if delta_pct >= 0 {
+            format!("+{}%", delta_pct)
+        } else {
+            format!("{}%", delta_pct)
+        };
+        let _ = Command::new("pactl")
+            .args(["set-sink-volume", "@DEFAULT_SINK@", &arg])
+            .status();
+    }
+
+    pub fn get_mic_muted() -> bool {
+        false
+    }
+
+    pub fn toggle_mic_mute() -> Option<bool> {
+        let _ = Command::new("pactl")
+            .args(["set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
+            .status();
+        Some(false)
+    }
+
+    pub fn get_privacy_state() -> (bool, bool) {
+        (false, false)
+    }
+
+    pub fn cycle_audio_output() -> Option<String> {
+        None
+    }
+}
+
+#[cfg(unix)]
+pub use imp::*;

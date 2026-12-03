@@ -1,12 +1,12 @@
 use std::sync::Mutex;
+#[cfg(windows)]
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
 };
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_LYRICS: u32 = 0x8006;
 
@@ -71,9 +71,7 @@ pub fn fetch_async(hwnd_raw: usize, title: String, artist: String) {
                     LyricsStatus::Ready
                 };
             }
-            unsafe {
-                let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_LYRICS, None, None);
-            }
+            crate::sys::notify_ui(hwnd_raw, WM_APP_LYRICS);
             return;
         }
     }
@@ -108,9 +106,7 @@ pub fn fetch_async(hwnd_raw: usize, title: String, artist: String) {
                 g.status = LyricsStatus::Ready;
             }
         }
-        unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_LYRICS, None, None);
-        }
+        crate::sys::notify_ui(hwnd_raw, WM_APP_LYRICS);
     });
 }
 
@@ -235,10 +231,12 @@ fn fetch_from_lrclib(title: &str, artist: &str) -> (Vec<(u64, String)>, bool) {
     (plain_fallback, false)
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn http_get(host: &str, path: &str) -> Option<String> {
     let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
     let whost = to_wide(host);
@@ -306,6 +304,13 @@ fn http_get(host: &str, path: &str) -> Option<String> {
         let _ = WinHttpCloseHandle(session);
         Some(String::from_utf8_lossy(&resp).into_owned())
     }
+}
+
+#[cfg(unix)]
+fn http_get(host: &str, path: &str) -> Option<String> {
+    let url = format!("https://{host}{path}");
+    let bytes = crate::sys::unix_http_request("GET", &url, &[], None, 8).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn extract_json_str(s: &str, key: &str) -> Option<String> {

@@ -1,12 +1,12 @@
 use std::sync::Mutex;
+#[cfg(windows)]
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
 };
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_AI_RESULT: u32 = 0x8004;
 
@@ -58,12 +58,11 @@ pub fn ask_async(hwnd_raw: usize, req: AiRequest) {
         if let Ok(mut g) = AI_RESULT.lock() {
             *g = Some(res);
         }
-        unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_AI_RESULT, None, None);
-        }
+        crate::sys::notify_ui(hwnd_raw, WM_APP_AI_RESULT);
     });
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -173,6 +172,7 @@ fn call_provider(req: &AiRequest) -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
 fn post_json(
     is_https: bool,
     host: &str,
@@ -262,6 +262,27 @@ fn post_json(
 
         Ok(String::from_utf8_lossy(&resp).into_owned())
     }
+}
+
+#[cfg(unix)]
+fn post_json(
+    is_https: bool,
+    host: &str,
+    port: u16,
+    path: &str,
+    headers_str: &str,
+    body: &str,
+) -> Result<String, String> {
+    let scheme = if is_https { "https" } else { "http" };
+    let url = format!("{scheme}://{host}:{port}{path}");
+    let mut hdrs = Vec::new();
+    for line in headers_str.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            hdrs.push((k.trim(), v.trim()));
+        }
+    }
+    let bytes = crate::sys::unix_http_request("POST", &url, &hdrs, Some(body.as_bytes()), 20)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn extract_gemini_text(json: &str) -> Option<String> {

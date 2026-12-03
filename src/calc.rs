@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+#[cfg(windows)]
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
 };
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_APP_RATES: u32 = 0x8009;
 
@@ -271,14 +271,7 @@ fn to_title_case(s: &str) -> String {
 }
 
 fn random_bytes(buf: &mut [u8]) {
-    let ok = unsafe {
-        windows::Win32::Security::Cryptography::BCryptGenRandom(
-            None,
-            buf,
-            windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-        .is_ok()
-    };
+    let ok = crate::sys::random_bytes(buf);
     if !ok {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -317,10 +310,7 @@ fn gen_password(len: usize) -> String {
 }
 
 fn local_ymd() -> (i32, u32, u32) {
-    unsafe {
-        let st = windows::Win32::System::SystemInformation::GetLocalTime();
-        (st.wYear as i32, st.wMonth as u32, st.wDay as u32)
-    }
+    crate::config::today_ymd_tuple()
 }
 
 fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
@@ -369,14 +359,7 @@ pub fn days_between_ymd(from_y: i32, from_m: u32, from_d: u32, to_str: &str) -> 
 
 fn gen_uuid_v4() -> String {
     let mut b = [0u8; 16];
-    let ok = unsafe {
-        windows::Win32::Security::Cryptography::BCryptGenRandom(
-            None,
-            &mut b,
-            windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-        .is_ok()
-    };
+    let ok = crate::sys::random_bytes(&mut b);
     if !ok {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -837,16 +820,16 @@ fn fetch_rates_async(hwnd_raw: usize) {
         if let Ok(mut loading) = RATES_LOADING.lock() {
             *loading = false;
         }
-        unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_RATES, None, None);
-        }
+        crate::sys::notify_ui(hwnd_raw, WM_APP_RATES);
     });
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn http_get_rates() -> Option<String> {
     let agent = to_wide(concat!("Notchi/", env!("CARGO_PKG_VERSION")));
     let host = to_wide("open.er-api.com");
@@ -911,6 +894,19 @@ fn http_get_rates() -> Option<String> {
         let _ = WinHttpCloseHandle(session);
         Some(String::from_utf8_lossy(&resp).into_owned())
     }
+}
+
+#[cfg(unix)]
+fn http_get_rates() -> Option<String> {
+    let bytes = crate::sys::unix_http_request(
+        "GET",
+        "https://open.er-api.com/v6/latest/USD",
+        &[],
+        None,
+        10,
+    )
+    .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn parse_rates_json(json: &str) -> Option<HashMap<String, f64>> {

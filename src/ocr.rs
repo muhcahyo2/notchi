@@ -1,4 +1,29 @@
 use std::sync::Mutex;
+
+pub const WM_APP_TOAST: u32 = 0x8003;
+pub const WM_APP_SHELF_IMAGE: u32 = 0x800B;
+
+static TOAST_MSG: Mutex<Option<String>> = Mutex::new(None);
+static SHELF_IMG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+pub fn take_toast() -> Option<String> {
+    TOAST_MSG.lock().ok().and_then(|mut g| g.take())
+}
+
+pub fn set_toast(hwnd_raw: usize, msg: String) {
+    if let Ok(mut g) = TOAST_MSG.lock() {
+        *g = Some(msg);
+    }
+    crate::sys::notify_ui(hwnd_raw, WM_APP_TOAST);
+}
+
+pub fn take_shelf_image() -> Option<std::path::PathBuf> {
+    SHELF_IMG_PATH.lock().ok().and_then(|mut g| g.take())
+}
+
+#[cfg(windows)]
+mod imp {
+use super::*;
 use windows::core::PCWSTR;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
@@ -26,8 +51,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-pub const WM_APP_TOAST: u32 = 0x8003;
-pub const WM_APP_SHELF_IMAGE: u32 = 0x800B;
 const CF_UNICODETEXT: u32 = 13;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,8 +66,6 @@ struct ScreenSnap {
     bgra: Vec<u8>,
 }
 
-static TOAST_MSG: Mutex<Option<String>> = Mutex::new(None);
-static SHELF_IMG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static EYEDROP_SNAP: Mutex<Option<ScreenSnap>> = Mutex::new(None);
 static mut SNIP_HWND: HWND = HWND(std::ptr::null_mut());
 static mut PARENT_HWND: usize = 0;
@@ -54,19 +75,6 @@ static mut START_PT: POINT = POINT { x: 0, y: 0 };
 static mut CUR_PT: POINT = POINT { x: 0, y: 0 };
 static mut VX: i32 = 0;
 static mut VY: i32 = 0;
-
-pub fn take_toast() -> Option<String> {
-    TOAST_MSG.lock().ok().and_then(|mut g| g.take())
-}
-
-pub fn set_toast(hwnd_raw: usize, msg: String) {
-    if let Ok(mut g) = TOAST_MSG.lock() {
-        *g = Some(msg);
-    }
-    unsafe {
-        let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_TOAST, None, None);
-    }
-}
 
 pub fn start_snip(parent_hwnd_raw: usize) {
     open_overlay(parent_hwnd_raw, SnipMode::Ocr);
@@ -488,10 +496,6 @@ fn ocr_recognize(pixels: &[u8], w: i32, h: i32) -> Result<String, String> {
     Ok(result.Text().map(|h| h.to_string()).unwrap_or_default())
 }
 
-pub fn take_shelf_image() -> Option<std::path::PathBuf> {
-    SHELF_IMG_PATH.lock().ok().and_then(|mut g| g.take())
-}
-
 /// Copies raw CF_DIB bytes from the already-opened clipboard and encodes them to PNG on a background thread.
 pub fn spawn_clipboard_dib_to_png(hwnd_raw: usize, out_path: std::path::PathBuf) -> bool {
     const CF_DIB: u32 = 8;
@@ -650,3 +654,64 @@ pub fn copy_to_clipboard(text: &str) {
         }
     }
 }
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(unix)]
+mod imp {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    pub fn start_snip(parent_hwnd_raw: usize) {
+        set_toast(parent_hwnd_raw, "Screen OCR: install tesseract/grim".into());
+    }
+
+    pub fn start_eyedropper(parent_hwnd_raw: usize) {
+        set_toast(parent_hwnd_raw, "Color Picker: coming soon on Linux".into());
+    }
+
+    pub fn start_screenshot(parent_hwnd_raw: usize) {
+        set_toast(parent_hwnd_raw, "Screenshot snip: coming soon on Linux".into());
+    }
+
+    pub fn spawn_clipboard_dib_to_png(_hwnd_raw: usize, _out_path: std::path::PathBuf) -> bool {
+        false
+    }
+
+    pub fn copy_to_clipboard(text: &str) {
+        #[cfg(target_os = "macos")]
+        if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Ok(mut child) = Command::new("wl-copy").stdin(Stdio::piped()).spawn() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+                return;
+            }
+            if let Ok(mut child) = Command::new("xclip")
+                .args(["-selection", "clipboard"])
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use imp::*;
