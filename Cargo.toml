@@ -1,6 +1,6 @@
 [package]
 name = "notchi"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Dynamic Island / Living Notch in ~566 KB of pure Rust (Windows & Linux, < 2 MB RAM, zero Electron)"
 license = "MIT"
